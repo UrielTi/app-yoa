@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#257de0">
+<title>Inventario · Fotos</title>
+<style>
+  :root { color-scheme: light dark; --f:#f6f6f4; --s:#fff; --b:#e6e6e2; --t:#191919; --t2:#666; --a:#257de0; --ok:#008a17; --mal:#c8372d; }
+  @media (prefers-color-scheme: dark) { :root { --f:#121212; --s:#191919; --b:#2c2c2c; --t:#efefef; --t2:#9c9c9c; --a:#338ced; --ok:#0aac23; --mal:#ef6a5f; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--f); color:var(--t); font:16px/1.4 system-ui,sans-serif; padding:16px 16px 90px; }
+  h1 { font-size:20px; margin:4px 0 14px; }
+  input[type=search], input[type=text] { width:100%; padding:12px 14px; font:inherit; color:inherit; background:var(--s); border:1px solid var(--b); border-radius:10px; }
+  button { font:inherit; border:0; border-radius:10px; padding:12px 16px; background:var(--a); color:#fff; font-weight:600; }
+  button.sec { background:var(--s); color:var(--t); border:1px solid var(--b); }
+  ul { list-style:none; margin:12px 0; padding:0; }
+  li { display:flex; align-items:center; gap:12px; background:var(--s); border:1px solid var(--b); border-radius:12px; padding:10px; margin-bottom:8px; }
+  li img, .ph { width:52px; height:52px; border-radius:8px; object-fit:cover; background:var(--b); flex:none; }
+  li .n { flex:1; min-width:0; } li .n b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  li .n span { color:var(--t2); font-size:13px; }
+  .hecho { color:var(--ok); font-weight:700; }
+  #toma { display:none; }
+  #toma.ver { display:block; }
+  #toma .prev { width:100%; max-height:55vh; object-fit:contain; border-radius:12px; background:#000; margin:10px 0; }
+  .barra { display:flex; gap:10px; } .barra > * { flex:1; }
+  #msg { position:fixed; left:16px; right:16px; bottom:20px; padding:14px; border-radius:12px; background:var(--t); color:var(--f); text-align:center; opacity:0; transition:.25s; pointer-events:none; }
+  #msg.ver { opacity:1; } #msg.mal { background:var(--mal); color:#fff; }
+  .vacio { color:var(--t2); text-align:center; padding:20px; }
+</style>
+</head>
+<body>
+<h1>📷 Fotos de productos</h1>
+
+<div id="lista-vista">
+  <input type="search" id="q" placeholder="Buscar producto…" autocomplete="off">
+  <ul id="lista"></ul>
+  <button class="sec" id="nuevo" style="width:100%">+ Producto nuevo con foto</button>
+</div>
+
+<div id="toma">
+  <p><b id="toma-nombre"></b></p>
+  <input type="text" id="nuevo-nombre" placeholder="Nombre del producto nuevo" hidden>
+  <input type="file" id="archivo" accept="image/*" capture="environment" hidden>
+  <img class="prev" id="prev" alt="" hidden>
+  <div class="barra">
+    <button class="sec" id="cancelar">Cancelar</button>
+    <button id="camara">Tomar foto</button>
+    <button id="enviar" hidden>Enviar a la PC</button>
+  </div>
+</div>
+<div id="msg"></div>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const token = new URLSearchParams(location.search).get("t") || sessionStorage.getItem("t") || "";
+sessionStorage.setItem("t", token);
+const H = { "X-Token": token };
+let elegido = null;   // {id,nombre} o {nuevo:true}
+let blob = null;
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+
+function aviso(t, mal) {
+  const m = $("#msg"); m.textContent = t; m.className = "ver" + (mal ? " mal" : "");
+  clearTimeout(aviso.t); aviso.t = setTimeout(() => (m.className = ""), 2600);
+}
+
+async function cargar() {
+  const r = await fetch("/api/productos?q=" + encodeURIComponent($("#q").value), { headers: H });
+  if (r.status === 401) { $("#lista").innerHTML = '<li class="vacio">Enlace caducado. Escanea de nuevo el QR de la PC.</li>'; return; }
+  const ps = await r.json();
+  $("#lista").innerHTML = ps.length ? ps.map((p) => `
+    <li data-id="${p.id}" data-n="${esc(p.nombre)}">
+      ${p.foto ? `<img src="/fotos/${p.foto}?t=${token}" alt="">` : '<div class="ph"></div>'}
+      <div class="n"><b>${esc(p.nombre)}</b><span>${esc(p.codigo || "")} · stock ${p.stock}</span></div>
+      <span class="${p.foto ? "hecho" : ""}">${p.foto ? "✓" : "＋"}</span>
+    </li>`).join("") : '<li class="vacio">Sin resultados</li>';
+}
+
+function abrirToma(sel) {
+  elegido = sel; blob = null;
+  $("#lista-vista").hidden = true; $("#toma").classList.add("ver");
+  $("#toma-nombre").textContent = sel.nuevo ? "Producto nuevo" : sel.nombre;
+  $("#nuevo-nombre").hidden = !sel.nuevo; $("#nuevo-nombre").value = "";
+  $("#prev").hidden = true; $("#enviar").hidden = true; $("#camara").textContent = "Tomar foto";
+}
+function cerrarToma() { $("#toma").classList.remove("ver"); $("#lista-vista").hidden = false; cargar(); }
+
+// Reduce la foto en el celular (máx. 1280 px, JPEG) para que viaje rápido por Wi-Fi.
+async function reducir(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.82));
+}
+
+$("#q").addEventListener("input", () => { clearTimeout(cargar.t); cargar.t = setTimeout(cargar, 200); });
+$("#lista").addEventListener("click", (e) => { const li = e.target.closest("li[data-id]"); if (li) abrirToma({ id: +li.dataset.id, nombre: li.dataset.n }); });
+$("#nuevo").onclick = () => abrirToma({ nuevo: true });
+$("#cancelar").onclick = cerrarToma;
+$("#camara").onclick = () => $("#archivo").click();
+$("#archivo").onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  try { blob = await reducir(f); } catch { return aviso("No se pudo leer la foto", true); }
+  $("#prev").src = URL.createObjectURL(blob); $("#prev").hidden = false;
+  $("#enviar").hidden = false; $("#camara").textContent = "Repetir";
+};
+$("#enviar").onclick = async () => {
+  if (!blob) return;
+  $("#enviar").disabled = true;
+  try {
+    let id = elegido.id;
+    if (elegido.nuevo) {
+      const nombre = $("#nuevo-nombre").value.trim();
+      if (!nombre) { $("#nuevo-nombre").focus(); return aviso("Escribe el nombre del producto", true); }
+      const r = await (await fetch("/api/producto", { method: "POST", headers: { ...H, "Content-Type": "application/json" }, body: JSON.stringify({ nombre }) })).json();
+      if (!r.ok) return aviso(r.error, true);
+      id = r.id; elegido = { id, nombre };   // si falla la foto, reintentar no duplica el producto
+    }
+    const r = await (await fetch("/api/foto?id=" + id, { method: "POST", headers: { ...H, "Content-Type": "image/jpeg" }, body: blob })).json();
+    if (!r.ok) return aviso(r.error, true);
+    aviso("✓ Foto enviada a la PC"); cerrarToma();
+  } catch { aviso("Sin conexión con la PC. ¿Mismo Wi-Fi?", true); }
+  finally { $("#enviar").disabled = false; }
+};
+cargar();
+</script>
+</body>
+</html>

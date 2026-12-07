@@ -1,0 +1,32 @@
+name: Publicar versión
+
+# Al subir una etiqueta tipo v1.2.0, GitHub compila Inventario.exe y lo publica
+# como Release. Las apps instaladas detectan la versión nueva y ofrecen actualizar.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+      - name: Poner la versión de la etiqueta en el código
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          (Get-Content src/app.py) -replace 'VERSION = ".*"', "VERSION = `"$v`"" | Set-Content src/app.py -Encoding utf8
+      - name: Compilar
+        run: pyinstaller --noconfirm --onefile --windowed --name Inventario --add-data "src/ui;ui" --paths src --distpath dist src/app.py
+      - name: Publicar Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/Inventario.exe --title "Inventario ${{ github.ref_name }}" --generate-notes

@@ -1,0 +1,14 @@
+# Entorno y compilados
+.venv/
+build/
+__pycache__/
+*.pyc
+*.exe
+*.spec
+actualizar.bat
+
+# Datos del negocio: NUNCA se suben al repo
+datos/
+Boveda/Reportes/*.md
+Boveda/.obsidian/workspace*.json
+Boveda/.obsidian/cache

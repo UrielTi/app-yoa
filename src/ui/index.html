@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Inventario</title>
+<link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+<aside class="nav">
+  <div class="marca">Inventario</div>
+  <button data-vista="inicio" class="activo">Inicio</button>
+  <button data-vista="inventario">Inventario</button>
+  <button data-vista="ventas">Ventas</button>
+  <button data-vista="reportes">Reportes</button>
+  <div class="nav-pie">
+    <button id="abrir-movil">📱 Celular</button>
+    <button id="tema" title="Cambiar tema">◐ Tema</button>
+    <div class="version" id="version"></div>
+  </div>
+</aside>
+
+<main>
+  <div id="update" hidden>
+    <span id="update-txt"></span>
+    <button class="primario" id="update-btn">Actualizar ahora</button>
+    <button class="link" id="update-x">Después</button>
+  </div>
+  <!-- INICIO -->
+  <section id="v-inicio" class="vista activa">
+    <header><h1>Inicio</h1><span class="sub" id="hoy"></span></header>
+    <div class="tarjetas" id="kpis"></div>
+    <div class="grid2">
+      <div class="panel"><h2>Stock bajo</h2><ul class="lista" id="bajo-stock"></ul></div>
+      <div class="panel"><h2>Últimas ventas</h2><ul class="lista" id="ultimas-ventas"></ul></div>
+    </div>
+  </section>
+
+  <!-- INVENTARIO -->
+  <section id="v-inventario" class="vista">
+    <header>
+      <h1>Inventario</h1>
+      <input class="buscar" id="buscar-prod" placeholder="Buscar por nombre, código o categoría…  (Ctrl+F)">
+      <button class="primario" id="nuevo-prod">+ Producto</button>
+    </header>
+    <div class="panel tabla-wrap">
+      <table>
+        <thead><tr><th class="foto-col"></th><th>Código</th><th>Producto</th><th>Categoría</th><th class="n">Costo</th><th class="n">Precio</th><th class="n">Stock</th><th></th></tr></thead>
+        <tbody id="tabla-prod"></tbody>
+      </table>
+      <p class="vacio" id="prod-vacio" hidden>No hay productos. Crea el primero con «+ Producto».</p>
+    </div>
+  </section>
+
+  <!-- VENTAS -->
+  <section id="v-ventas" class="vista">
+    <header><h1>Ventas</h1></header>
+    <div class="grid2 ventas">
+      <div class="panel">
+        <h2>Nueva venta</h2>
+        <input class="buscar" id="buscar-venta" placeholder="Buscar producto para agregar…" autocomplete="off">
+        <ul class="sugerencias" id="sugerencias"></ul>
+        <table class="carrito">
+          <thead><tr><th>Producto</th><th class="n">Cant.</th><th class="n">Precio</th><th class="n">Subtotal</th><th></th></tr></thead>
+          <tbody id="carrito"></tbody>
+        </table>
+        <p class="vacio" id="carrito-vacio">Busca un producto y presiona Enter para agregarlo.</p>
+        <input id="nota-venta" placeholder="Nota (opcional): cliente, método de pago…">
+        <div class="total-fila"><span>Total</span><strong id="total-venta">$0</strong></div>
+        <button class="primario ancho" id="cobrar">Registrar venta</button>
+      </div>
+      <div class="panel">
+        <h2>Historial</h2>
+        <input class="buscar" id="buscar-hist" placeholder="Buscar por producto, nota, fecha (2026-12) o #id…">
+        <ul class="lista historial" id="historial"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- REPORTES -->
+  <section id="v-reportes" class="vista">
+    <header>
+      <h1>Reportes</h1>
+      <div class="segmentado" id="periodos">
+        <button data-p="dia" class="activo">Diario</button>
+        <button data-p="mes">Mensual</button>
+        <button data-p="trimestre">Trimestral</button>
+        <button data-p="anio">Anual</button>
+      </div>
+      <input type="date" id="fecha-ref">
+      <button id="exportar">Exportar a Obsidian</button>
+    </header>
+    <h2 class="etiqueta-periodo" id="etiqueta-periodo"></h2>
+    <div class="tarjetas" id="rep-kpis"></div>
+    <div class="panel"><h2>Ventas en el periodo</h2><div id="grafico" class="viz-root"></div></div>
+    <div class="panel"><h2>Productos más vendidos</h2>
+      <table><thead><tr><th>Producto</th><th class="n">Unidades</th><th class="n">Total</th></tr></thead><tbody id="top"></tbody></table>
+    </div>
+  </section>
+</main>
+
+<!-- Modal producto / entrada -->
+<dialog id="modal">
+  <form method="dialog" id="form-modal">
+    <h2 id="modal-titulo"></h2>
+    <div id="modal-campos"></div>
+    <p class="error" id="modal-error"></p>
+    <div class="acciones">
+      <button value="cancelar" formnovalidate>Cancelar</button>
+      <button class="primario" value="ok" id="modal-ok">Guardar</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="modal-movil">
+  <h2>Subir fotos desde el celular</h2>
+  <div id="qr-wrap"></div>
+  <ol class="pasos">
+    <li>Conecta el celular al <b>mismo Wi-Fi</b> que esta PC.</li>
+    <li>Abre la cámara del celular y <b>escanea este código</b>.</li>
+    <li>Elige el producto, toma la foto y envíala: aparece aquí al instante.</li>
+  </ol>
+  <p class="meta" id="url-movil"></p>
+  <p class="meta">La primera vez, Windows preguntará si permite el acceso en la red privada: acepta.</p>
+  <div class="acciones"><button class="primario" id="cerrar-movil">Listo</button></div>
+</dialog>
+<div id="aviso"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
