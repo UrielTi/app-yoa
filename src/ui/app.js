@@ -77,8 +77,15 @@ const dispHTML = (p) => p.stock <= 0 ? `<span class="disp no">Agotado</span>`
   : `<span class="disp si">${p.stock} disponibles</span>`;
 
 /* Ubicación física: letra = columna (izq. a der.), número = piso (1 arriba). Ej.: B2, H9. */
+// «B2» = mesa (columna B, piso 2) · «#1-A1» = vitrina 1, columna A, piso 1
+function partesUbic(u = "") {
+  const m = /^(?:#(\d+)-)?([A-Z]+)(\d+)$/.exec(u) || [];
+  return { vitrina: m[1] || "", pos: (m[2] || "") + (m[3] || ""), col: m[2] || "", piso: m[3] || "" };
+}
+const tituloUbic = (u) => { const x = partesUbic(u); return `${x.vitrina ? `Vitrina ${x.vitrina}, ` : ""}columna ${x.col}, piso ${x.piso}`; };
+const ubicTexto = (u, q = "") => { const x = partesUbic(u); return x.vitrina ? `<b class="vit">#${x.vitrina}</b>-${resaltar(x.pos, q)}` : resaltar(u, q); };
 const ubicHTML = (p, q = "") => p.ubicacion
-  ? `<span class="ubic" title="Ubicación: columna ${esc(p.ubicacion.replace(/\d+$/, ""))}, piso ${esc(p.ubicacion.replace(/^[A-Z]+/, ""))}">📍 ${resaltar(p.ubicacion, q)}</span>`
+  ? `<span class="ubic" title="Ubicación: ${esc(tituloUbic(p.ubicacion))}">📍 ${ubicTexto(p.ubicacion, q)}</span>`
   : `<span class="ubic vacia" title="Sin ubicación asignada">📍 —</span>`;
 
 const refsHTML = (p, q = "", sep = " · ") =>
@@ -263,7 +270,7 @@ async function pintarFicha() {
       </div>
       <div class="lado">
         ${p.ubicacion
-          ? `<div class="ubic grande" title="Columna ${esc(p.ubicacion.replace(/\d+$/, ""))}, piso ${esc(p.ubicacion.replace(/^[A-Z]+/, ""))}">📍 ${esc(p.ubicacion)}${p.categoria ? `<small>${esc(p.categoria)}</small>` : ""}</div>`
+          ? `<div class="ubic grande" title="${esc(tituloUbic(p.ubicacion))}">📍 ${ubicTexto(p.ubicacion)}${p.categoria ? `<small>${esc(p.categoria)}</small>` : ""}</div>`
           : `<button class="link" data-f="editar">📍 Asignar ubicación</button>`}
         ${dispHTML(p)}
         <span class="precio">${dinero(p.precio)}</span>
@@ -376,14 +383,20 @@ function formProducto(p = {}, alGuardar) {
     campo("tipo", "Tipo de producto *", p.tipo ?? "", "text", 'required list="lista-tipos" placeholder="Ej.: Vidrio antiespía" autocomplete="off"') +
     `<div class="campo"><label>Sirve para (referencias) — Enter para añadir</label><div class="chips en-form" id="form-refs"></div></div>` +
     `<div class="campos2">${campo("categoria", "Categoría del tipo (mueble)", p.categoria ?? "", "text", 'list="lista-cats" placeholder="Ej.: Vidrios" autocomplete="off"')}
-      ${campo("ubicacion", "Ubicación (columna + piso)", p.ubicacion ?? "", "text", 'class="mayus" maxlength="6" placeholder="Ej.: B2, H9" autocomplete="off"')}</div>` +
-    `<p class="meta ayuda">Letra = columna de izquierda a derecha (A es la primera). Número = piso, 1 arriba y hacia abajo.</p>` +
+      <div class="campo"><label>Ubicación</label><div class="ubic-campos">
+        <span class="vit-campo" title="Número de vitrina. Déjalo vacío si está en la mesa">#<input name="vitrina" type="number" min="1" step="1" value="${esc(partesUbic(p.ubicacion).vitrina)}" placeholder="vitrina"></span>
+        <input name="ubicacion" class="mayus" maxlength="5" value="${esc(partesUbic(p.ubicacion).pos || p.ubicacion || "")}" placeholder="Ej.: B2, H9" autocomplete="off"></div></div></div>` +
+    `<p class="meta ayuda">Letra = columna de izquierda a derecha (A es la primera). Número = piso, 1 arriba y hacia abajo. Si está en una vitrina, escribe su número en <b class="vit">#</b> → queda <b class="vit">#1</b>-A1.</p>` +
     `<div class="campo"><label>Código (automático)</label><input value="${esc(p.codigo || "Se genera al guardar")}" disabled></div>` +
     `<div class="campos2">${campo("costo", "Costo unitario (proveedor)", p.costo ?? "", "number", 'step="any" min="0"')}${campo("precio", "Precio de venta", p.precio ?? "", "number", 'step="any" min="0"')}</div>` +
     `<div class="campos2">${nuevo ? campo("stock", "Stock inicial", 0, "number", 'step="1" min="0"') : ""}${campo("stock_min", "Alerta de stock mínimo", p.stock_min ?? 0, "number", 'step="1" min="0"')}</div>`,
     (d) => {
       const pend = editor.pendiente(); // referencia escrita sin pulsar Enter
       if (pend && !refs.some((r) => norm(r) === norm(pend))) refs.push(pend);
+      const vit = String(d.vitrina || "").trim(), pos = String(d.ubicacion || "").trim();
+      if (vit && !pos) return Promise.resolve({ ok: false, error: "Escribe en qué parte de la vitrina está (columna + piso), ej.: A1" });
+      d.ubicacion = vit ? `#${vit}-${pos}` : pos;
+      delete d.vitrina;
       const r = api.guardar_producto({ ...d, refs, id: p.id });
       r.then((x) => { if (x.ok) { aviso(nuevo ? "Producto creado" : "Producto actualizado"); alGuardar?.(x); } });
       return r;
@@ -489,6 +502,22 @@ function elegirMetodo(m) {
   if (m === "otra") $("#metodo-otro").focus(); else $("#metodo-otro").value = "";
 }
 
+// Después de una venta por transferencia: foto del comprobante (opcional) desde el celular.
+function pedirComprobante(id, total, metodo) {
+  $("#foto-titulo").textContent = `Venta #${id} · ${dinero(total)} · ${metodo}`;
+  $("#foto-qr").hidden = true;
+  $("#foto-ver-qr").hidden = false;
+  $("#modal-foto").showModal();
+}
+
+async function mostrarQR(destino) {
+  const m = estado.movil?.ok ? estado.movil : (estado.movil = await api.info_movil());
+  if (!m.ok) { aviso(m.error, true); return false; }
+  destino.querySelector(".qr").innerHTML = m.qr;
+  destino.querySelector(".url").textContent = m.url;
+  return true;
+}
+
 function venderDesdeInicio(p) {
   irA("ventas");
   agregarAlCarrito(p);
@@ -509,6 +538,7 @@ async function cobrar() {
   elegirMetodo(null);
   aviso(`Venta #${r.id} registrada · ${dinero(r.total)}`);
   refrescar();
+  if (metodo !== "Efectivo") pedirComprobante(r.id, r.total, metodo);
 }
 
 // ------------------------------------------------------------------ REPORTES
@@ -741,14 +771,27 @@ function enlazarExtras() {
   };
   $("#cerrar-movil").onclick = () => $("#modal-movil").close();
   $("#comp-cerrar").onclick = () => $("#modal-comprobante").close();
+  $("#foto-ver-qr").onclick = async () => {
+    if (await mostrarQR($("#foto-qr"))) { $("#foto-qr").hidden = false; $("#foto-ver-qr").hidden = true; }
+  };
+  $("#foto-cerrar").onclick = () => $("#modal-foto").close();
+  $("#actualizar-hist").onclick = async () => {
+    const b = $("#actualizar-hist");
+    b.classList.add("girando");
+    await pintarVentas();
+    setTimeout(() => b.classList.remove("girando"), 400);
+    aviso("Historial actualizado");
+  };
 
   // Reactividad: si el celular sube una foto o crea un producto, la PC se actualiza sola.
   let ultimo = null;
   setInterval(async () => {
     const n = await api.ping();
-    if (ultimo !== null && n !== ultimo && !document.querySelector("dialog[open]")) {
+    if (ultimo !== null && n !== ultimo) {
+      if (document.querySelector("dialog[open]:not(#modal-foto)")) return; // se aplica al cerrar la ventana
       refrescar();
       aviso("📱 Cambios recibidos del celular");
+      if ($("#modal-foto").open) $("#modal-foto").close();
     }
     ultimo = n;
   }, 2000);

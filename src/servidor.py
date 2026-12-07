@@ -116,9 +116,19 @@ def iniciar(api, fotos_dir: Path, pagina_movil: Path, token: str, puerto_pref: i
                 return self._json(400, {"ok": False, "error": "Solicitud inválida"})
             self._json(404, {"ok": False, "error": "No encontrado"})
 
+    class Servidor(ThreadingHTTPServer):
+        # En Windows, SO_REUSEADDR deja que dos apps abiertas compartan el puerto y las fotos
+        # lleguen a la equivocada: se pide el puerto en exclusiva y, si está ocupado, se usa el siguiente.
+        allow_reuse_address = False
+
+        def server_bind(self):
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
     for puerto in range(puerto_pref, puerto_pref + 10):
         try:
-            srv = ThreadingHTTPServer(("0.0.0.0", puerto), Manejador)
+            srv = Servidor(("0.0.0.0", puerto), Manejador)
         except OSError:
             continue
         threading.Thread(target=srv.serve_forever, daemon=True).start()

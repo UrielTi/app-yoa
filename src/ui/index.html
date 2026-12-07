@@ -88,7 +88,7 @@
         <button class="primario ancho" id="cobrar">Registrar venta</button>
       </div>
       <div class="panel">
-        <h2>Historial</h2>
+        <h2 class="con-accion">Historial <button class="link" id="actualizar-hist" title="Volver a cargar el historial (comprobantes recién enviados)">⟳ Actualizar</button></h2>
         <input class="buscar" id="buscar-hist" placeholder="Buscar por producto, método (nequi), nota, fecha (2026-12) o #id…">
         <ul class="lista historial" id="historial"></ul>
       </div>
@@ -145,6 +145,13 @@
   <p class="meta" id="url-movil"></p>
   <p class="meta">La primera vez, Windows preguntará si permite el acceso en la red privada: acepta.</p>
   <div class="acciones"><button class="primario" id="cerrar-movil">Listo</button></div>
+</dialog>
+<dialog id="modal-foto">
+  <h2>¿Foto del comprobante?</h2>
+  <p id="foto-titulo" class="meta"></p>
+  <p>Si quieres guardar la captura de la transferencia, <b>abre la app en el celular</b> (pestaña 🧾 Ventas) <b>o escanea el QR</b>. Es opcional.</p>
+  <div id="foto-qr" hidden><div class="qr"></div><p class="meta url"></p><p class="meta">Mismo Wi-Fi que esta PC → pestaña 🧾 Ventas → 📷 Tomar foto.</p></div>
+  <div class="acciones"><button id="foto-ver-qr">📱 Mostrar QR</button><button class="primario" id="foto-cerrar">Listo</button></div>
 </dialog>
 <div id="aviso"></div>
 <datalist id="lista-refs"></datalist>

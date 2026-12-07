@@ -272,3 +272,19 @@ button.ver-comp { padding: 1px 8px; font-size: 12px; border-radius: 99px; }
 }
 #aviso.ver { opacity: 1; transform: translate(-50%, 0); }
 #aviso.mal { background: var(--peligro); color: #fff; }
+
+/* vitrinas: número en naranja */
+.vit { color: #e8710a; font-weight: 800; }
+:root[data-theme="dark"] .vit, :root[data-theme="dark"] .vit-campo { color: #ff9a3c; }
+.ubic-campos { display: flex; gap: 6px; align-items: center; }
+.ubic-campos > input { flex: 1; min-width: 0; }
+.vit-campo { display: flex; align-items: center; gap: 2px; color: #e8710a; font-weight: 800; }
+.vit-campo input { width: 78px; }
+/* historial: botón actualizar */
+h2.con-accion { display: flex; justify-content: space-between; align-items: center; }
+h2.con-accion .link { font-size: 13px; font-weight: 500; text-transform: none; letter-spacing: 0; }
+#actualizar-hist.girando { opacity: .5; }
+/* aviso de comprobante tras vender */
+#modal-foto { max-width: 420px; }
+#foto-qr { text-align: center; }
+#foto-qr .qr svg { width: 220px; height: 220px; background: #fff; padding: 8px; border-radius: 10px; }

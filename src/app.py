@@ -324,8 +324,9 @@ class Api:
             def coincide(p):
                 texto = normalizar(" ".join([p["tipo"], p["categoria"], p["codigo"] or "", *p["refs"]]))
                 ubic = normalizar(p.get("ubicacion") or "")
-                # la ubicación cuenta solo si se escribe completa (b2), para no mezclarla con referencias (a12)
-                return all(t in texto or t == ubic for t in tokens)
+                # la ubicación cuenta solo si se escribe completa (b2, #1, #1-a1), para no mezclarla con referencias (a12)
+                partes = {ubic, *ubic.split("-")} if ubic else set()
+                return all(t in texto or t in partes for t in tokens)
             prods = [p for p in prods if coincide(p)]
         prods.sort(key=lambda p: (normalizar(p["tipo"]), normalizar(", ".join(p["refs"]))))
         return prods
@@ -388,8 +389,12 @@ class Api:
         if isinstance(refs, str):
             refs = [r for r in refs.split(",")]
         ubic = re.sub(r"\s+", "", str(p.get("ubicacion") or "")).upper()
-        if ubic and not re.fullmatch(r"[A-Z]{1,2}\d{1,3}", ubic):
-            return {"ok": False, "error": "Ubicación: usa letra de la columna + número del piso, ej.: B2 o H9"}
+        if ubic:
+            # mesa: «B2» · vitrina: «#1-A1» (vitrina 1, columna A, piso 1)
+            m = re.fullmatch(r"(?:#?(\d{1,3})-?)?([A-Z]{1,2}\d{1,3})", ubic)
+            if not m or (m.group(1) and int(m.group(1)) == 0):
+                return {"ok": False, "error": "Ubicación: letra de la columna + número del piso (ej.: B2). En vitrina: #1-A1"}
+            ubic = (f"#{int(m.group(1))}-" if m.group(1) else "") + m.group(2)
         with conectar() as con:
             tid = self._tipo_id(con, tipo, p.get("categoria"))
             tipo = con.execute("SELECT nombre FROM tipos WHERE id=?", (tid,)).fetchone()["nombre"]
