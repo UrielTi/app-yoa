@@ -33,7 +33,7 @@
 <h1>📷 Fotos de productos</h1>
 
 <div id="lista-vista">
-  <input type="search" id="q" placeholder="Buscar producto…" autocomplete="off">
+  <input type="search" id="q" placeholder="Buscar: vidrio a12, estuche g22…" autocomplete="off">
   <ul id="lista"></ul>
   <button class="sec" id="nuevo" style="width:100%">+ Producto nuevo con foto</button>
 </div>
@@ -71,9 +71,9 @@ async function cargar() {
   if (r.status === 401) { $("#lista").innerHTML = '<li class="vacio">Enlace caducado. Escanea de nuevo el QR de la PC.</li>'; return; }
   const ps = await r.json();
   $("#lista").innerHTML = ps.length ? ps.map((p) => `
-    <li data-id="${p.id}" data-n="${esc(p.nombre)}">
+    <li data-id="${p.id}" data-n="${esc(p.tipo || p.nombre)}${p.refs?.length ? " · " + esc(p.refs.join(", ")) : ""}">
       ${p.foto ? `<img src="/fotos/${p.foto}?t=${token}" alt="">` : '<div class="ph"></div>'}
-      <div class="n"><b>${esc(p.nombre)}</b><span>${esc(p.codigo || "")} · stock ${p.stock}</span></div>
+      <div class="n"><b>${esc(p.tipo || p.nombre)}</b><span>${esc((p.refs || []).join(" · ") || p.codigo || "")} · stock ${p.stock}</span></div>
       <span class="${p.foto ? "hecho" : ""}">${p.foto ? "✓" : "＋"}</span>
     </li>`).join("") : '<li class="vacio">Sin resultados</li>';
 }

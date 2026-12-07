@@ -69,7 +69,7 @@ def iniciar(api, fotos_dir: Path, pagina_movil: Path, token: str, puerto_pref: i
                 return self._json(401, {"ok": False, "error": "Token inválido. Escanea de nuevo el QR."})
             if u.path == "/api/productos":
                 prods = api.listar_productos((q.get("q") or [""])[0])
-                return self._json(200, [{k: p[k] for k in ("id", "nombre", "codigo", "stock", "foto")} for p in prods])
+                return self._json(200, [{k: p[k] for k in ("id", "nombre", "tipo", "refs", "codigo", "stock", "foto")} for p in prods])
             if u.path.startswith("/fotos/"):
                 nombre = u.path[len("/fotos/"):]
                 ruta = fotos_dir / nombre
@@ -93,7 +93,10 @@ def iniciar(api, fotos_dir: Path, pagina_movil: Path, token: str, puerto_pref: i
             try:
                 if u.path == "/api/producto":
                     nombre = (json.loads(cuerpo).get("nombre") or "").strip()
-                    return self._json(200, api.guardar_producto({"nombre": nombre}))
+                    r = api.guardar_producto({"nombre": nombre})
+                    if r.get("ok"):
+                        api.cambios += 1  # avisa a la PC que el celular creó algo
+                    return self._json(200, r)
                 if u.path == "/api/foto":
                     pid = int((q.get("id") or ["0"])[0])
                     return self._json(200, api.guardar_foto(pid, cuerpo))

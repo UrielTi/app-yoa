@@ -30,11 +30,14 @@
     <header><h1>Inicio</h1><span class="sub" id="hoy"></span></header>
 
     <div class="consulta">
-      <input class="buscar grande" id="buscar-inicio" placeholder="¿Hay disponible…? Busca por producto, referencia o categoría" autocomplete="off">
+      <div class="buscador">
+        <input class="buscar grande" id="buscar-inicio" placeholder="¿Hay disponible…?  Ej.: vidrio a12, estuche g22" autocomplete="off">
+        <div class="desplegable" id="desp-inicio" hidden></div>
+      </div>
       <button class="icono" id="ini-registrar" title="Registrar este producto en el inventario">＋</button>
       <button class="icono" id="ini-recordar" title="Crear recordatorio para conseguir este producto">🔔</button>
     </div>
-    <div id="resultados-inicio"></div>
+    <div id="ficha-inicio"></div>
 
     <div class="tarjetas" id="kpis"></div>
     <div class="grid3">
@@ -48,16 +51,12 @@
   <section id="v-inventario" class="vista">
     <header>
       <h1>Inventario</h1>
-      <input class="buscar" id="buscar-prod" placeholder="Buscar por nombre, código o categoría…  (Ctrl+F)">
+      <input class="buscar" id="buscar-prod" placeholder="Buscar por tipo, referencia (A12) o código…  (Ctrl+F)">
+      <button id="nuevo-tipo">+ Tipo</button>
       <button class="primario" id="nuevo-prod">+ Producto</button>
     </header>
-    <div class="panel tabla-wrap">
-      <table>
-        <thead><tr><th class="foto-col"></th><th>Código</th><th>Producto</th><th>Categoría</th><th class="n">Costo</th><th class="n">Precio</th><th class="n">Stock</th><th></th></tr></thead>
-        <tbody id="tabla-prod"></tbody>
-      </table>
-      <p class="vacio" id="prod-vacio" hidden>No hay productos. Crea el primero con «+ Producto».</p>
-    </div>
+    <div id="inv-grupos"></div>
+    <p class="vacio" id="prod-vacio" hidden></p>
   </section>
 
   <!-- VENTAS -->
@@ -132,6 +131,9 @@
   <div class="acciones"><button class="primario" id="cerrar-movil">Listo</button></div>
 </dialog>
 <div id="aviso"></div>
+<datalist id="lista-refs"></datalist>
+<datalist id="lista-tipos"></datalist>
+<datalist id="lista-cats"></datalist>
 
 <script src="app.js"></script>
 </body>

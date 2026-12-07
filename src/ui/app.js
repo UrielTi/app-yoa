@@ -1,7 +1,10 @@
 /* Inventario — interfaz reactiva.
  * Un pequeño "store": cada cambio de datos llama a refrescar(), que vuelve a
- * pedir la info al backend y re-pinta todas las vistas. Los buscadores filtran
- * mientras escribes. */
+ * pedir la info al backend y re-pinta la vista actual. Los buscadores filtran
+ * mientras escribes.
+ *
+ * Modelo: TIPO de producto ("Vidrio antiespía") → PRODUCTOS, cada uno con las
+ * REFERENCIAS que le sirven (A12, G22…), su stock y su precio. */
 "use strict";
 
 const $ = (s) => document.querySelector(s);
@@ -10,15 +13,19 @@ const dinero = (n) => "$" + Number(n || 0).toLocaleString("es-CO", { maximumFrac
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fechaCorta = (iso) => new Date(iso).toLocaleString("es-CO", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 const hoyISO = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const norm = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 let api;
 
 // ------------------------------------------------------------------ estado
 const estado = {
   vista: "inicio",
   productos: [],
+  tipos: [],
+  refs: [],
   qProd: "",
   qHist: "",
   carrito: [], // {id, nombre, cantidad, precio, stock}
+  fichaId: null,
   periodo: "dia",
   fechaRef: hoyISO(),
 };
@@ -36,6 +43,100 @@ function debounce(fn, ms = 150) {
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
 }
 
+/* Subraya en `texto` las partes que coinciden con las palabras buscadas
+ * (sin importar mayúsculas ni tildes). Devuelve HTML seguro. */
+function resaltar(texto, q) {
+  texto = String(texto ?? "");
+  const tokens = norm(q).split(/\s+/).filter(Boolean);
+  if (!tokens.length) return esc(texto);
+  const chars = [...texto];
+  let plano = "";
+  const mapa = [];
+  chars.forEach((c, i) => { for (const ch of norm(c)) { plano += ch; mapa.push(i); } });
+  const marca = new Array(chars.length).fill(false);
+  for (const t of tokens) {
+    for (let k = plano.indexOf(t); k !== -1; k = plano.indexOf(t, k + 1)) {
+      for (let j = k; j < k + t.length; j++) marca[mapa[j]] = true;
+    }
+  }
+  let out = "", dentro = false;
+  chars.forEach((c, i) => {
+    if (marca[i] !== dentro) { out += marca[i] ? '<u class="hl">' : "</u>"; dentro = marca[i]; }
+    out += esc(c);
+  });
+  return out + (dentro ? "</u>" : "");
+}
+
+const fotoHTML = (p) => p.foto && estado.movil?.ok
+  ? `<img class="thumb" src="${estado.movil.base}/fotos/${p.foto}?t=${estado.movil.token}" alt="">`
+  : '<div class="thumb vacia"></div>';
+
+const dispHTML = (p) => p.stock <= 0 ? `<span class="disp no">Agotado</span>`
+  : p.stock <= p.stock_min ? `<span class="disp poco">Quedan ${p.stock}</span>`
+  : `<span class="disp si">${p.stock} disponibles</span>`;
+
+const refsHTML = (p, q = "", sep = " · ") =>
+  p.refs.length ? p.refs.map((r) => resaltar(r, q)).join(sep) : '<i class="meta">sin referencias</i>';
+
+/* Agrupa productos por tipo conservando el orden (el backend ya los ordena por tipo). */
+function agrupar(ps) {
+  const grupos = new Map();
+  for (const p of ps) {
+    if (!grupos.has(p.tipo_id)) grupos.set(p.tipo_id, { tipo: p.tipo, categoria: p.categoria, items: [] });
+    grupos.get(p.tipo_id).items.push(p);
+  }
+  return [...grupos.values()];
+}
+
+/* Listas para autocompletar: tipos, categorías y referencias ya usadas. */
+async function cargarListas() {
+  const [tipos, refs] = await Promise.all([api.listar_tipos(), api.listar_referencias()]);
+  estado.tipos = tipos;
+  estado.refs = refs;
+  const opts = (xs) => xs.map((x) => `<option value="${esc(x)}">`).join("");
+  $("#lista-tipos").innerHTML = opts(tipos.map((t) => t.nombre));
+  $("#lista-cats").innerHTML = opts([...new Set(tipos.map((t) => t.categoria).filter(Boolean))]);
+  $("#lista-refs").innerHTML = opts(refs);
+}
+
+/* Editor de etiquetas de referencias: chips con ✕ y un campo "+ añadir referencia".
+ * `agregar`/`quitar` (opcionales) guardan en el backend; sin ellos solo edita la lista local. */
+function chipEditor(el, refs, { agregar, quitar } = {}) {
+  const pintar = () => {
+    el.innerHTML = refs.map((r, i) =>
+      `<span class="chip-ref">${esc(r)}<button type="button" data-q="${i}" title="Quitar ${esc(r)}">✕</button></span>`).join("") +
+      `<input class="nueva-ref" list="lista-refs" placeholder="+ añadir referencia" autocomplete="off">`;
+  };
+  const anadir = async (inp) => {
+    const v = inp.value.trim().replace(/\s+/g, " ");
+    if (!v) return;
+    if (refs.some((r) => norm(r) === norm(v))) { inp.value = ""; return; }
+    // usa la forma ya existente si coincide (A12 en vez de a12)
+    const canon = estado.refs.find((r) => norm(r) === norm(v)) || v;
+    const r = agregar ? await agregar(canon) : { ok: true };
+    if (r && r.ok === false) return aviso(r.error, true);
+    refs.push(canon);
+    pintar();
+    el.querySelector(".nueva-ref").focus();
+  };
+  el.onkeydown = (e) => {
+    const inp = e.target.closest(".nueva-ref");
+    if (inp && (e.key === "Enter" || e.key === ",")) { e.preventDefault(); anadir(inp); }
+  };
+  el.onchange = (e) => { const inp = e.target.closest(".nueva-ref"); if (inp) anadir(inp); };
+  el.onclick = async (e) => {
+    const b = e.target.closest("[data-q]");
+    if (!b) return;
+    const i = +b.dataset.q;
+    const r = quitar ? await quitar(refs[i]) : { ok: true };
+    if (r && r.ok === false) return aviso(r.error, true);
+    refs.splice(i, 1);
+    pintar();
+  };
+  pintar();
+  return { pendiente: () => el.querySelector(".nueva-ref")?.value.trim().replace(/\s+/g, " ") || "" };
+}
+
 // ------------------------------------------------------------------ navegación
 function irA(vista) {
   estado.vista = vista;
@@ -48,6 +149,7 @@ function irA(vista) {
 
 async function refrescar() {
   const tareas = { inicio: pintarInicio, inventario: pintarInventario, ventas: pintarVentas, reportes: pintarReportes };
+  cargarListas();
   await tareas[estado.vista]();
 }
 
@@ -73,41 +175,99 @@ async function pintarInicio() {
   $("#ultimas-ventas").innerHTML = ult.length
     ? ult.slice(0, 8).map((v) => `<li><span>${esc(v.items.map((i) => i.nombre).join(", "))}<br><span class="meta">${fechaCorta(v.fecha)}</span></span><strong>${dinero(v.total)}</strong></li>`).join("")
     : `<li class="meta">Aún no hay ventas hoy</li>`;
-  await buscarEnInicio();
+  await pintarFicha();
 }
 
-/* Consulta rápida de disponibilidad: muestra precio, stock y foto; desde aquí se vende,
- * se registra el producto si no existe o se deja un recordatorio para conseguirlo. */
+/* --- buscador de disponibilidad con desplegable agrupado por tipo --- */
+let opcionesInicio = [];
+let selInicio = 0;
+
+function resaltarBotones(si) {
+  $("#ini-registrar").classList.toggle("resaltar", si);
+  $("#ini-recordar").classList.toggle("resaltar", si);
+}
+
 async function buscarEnInicio() {
-  const q = $("#buscar-inicio").value.trim();
-  const caja = $("#resultados-inicio");
-  $("#ini-registrar").classList.remove("resaltar");
-  $("#ini-recordar").classList.remove("resaltar");
-  if (!q) { caja.innerHTML = ""; estado.resInicio = []; return; }
-  const ps = (estado.resInicio = (await api.listar_productos(q)).slice(0, 6));
+  const inp = $("#buscar-inicio"), d = $("#desp-inicio");
+  const q = inp.value.trim();
+  resaltarBotones(false);
+  if (!q) { d.hidden = true; opcionesInicio = []; return; }
+  const ps = await api.listar_productos(q);
+  if (q !== inp.value.trim()) return; // llegó una búsqueda más nueva
+  const grupos = agrupar(ps);
+  opcionesInicio = grupos.flatMap((g) => g.items);
+  selInicio = 0;
   if (!ps.length) {
     const recs = await api.listar_recordatorios(q);
-    $("#ini-registrar").classList.add("resaltar");
-    $("#ini-recordar").classList.add("resaltar");
-    caja.innerHTML = `<div class="no-hay"><span><b>«${esc(q)}»</b> no está en el inventario.
+    resaltarBotones(true);
+    d.innerHTML = `<div class="no-hay"><span><b>«${esc(q)}»</b> no está en el inventario.
       ${recs.length ? `<br>Ya tienes un recordatorio: ${recs.map((r) => esc(r.texto)).join(", ")}` : ""}</span>
       <button class="primario" data-ini="registrar">＋ Registrar producto</button>
       <button data-ini="recordar">🔔 Recordar conseguirlo</button></div>`;
-    return;
+  } else {
+    let i = 0;
+    d.innerHTML = grupos.map((g) => `
+      <div class="grupo">
+        <div class="grupo-tipo">${resaltar(g.tipo, q)}${g.categoria ? ` <span class="chip">${esc(g.categoria)}</span>` : ""}</div>
+        ${g.items.map((p) => `
+          <div class="opcion ${i === selInicio ? "sel" : ""}" data-i="${i++}">
+            <div class="refs">${refsHTML(p, q)}</div>
+            ${dispHTML(p)}
+            <span class="precio-peq">${dinero(p.precio)}</span>
+          </div>`).join("")}
+      </div>`).join("");
   }
-  const disp = (p) => p.stock <= 0 ? `<span class="disp no">Agotado</span>`
-    : p.stock <= p.stock_min ? `<span class="disp poco">Quedan ${p.stock}</span>`
-    : `<span class="disp si">${p.stock} disponibles</span>`;
-  caja.innerHTML = ps.map((p, i) => `
-    <div class="resultado">
-      ${p.foto && estado.movil?.ok ? `<img class="thumb" src="${estado.movil.base}/fotos/${p.foto}?t=${estado.movil.token}" alt="">` : '<div class="thumb vacia"></div>'}
-      <div class="info"><b>${esc(p.nombre)}</b><br>
-        <span class="meta">${esc(p.codigo || "sin referencia")}${p.categoria ? " · " + esc(p.categoria) : ""}</span></div>
-      ${disp(p)}
-      <span class="precio">${dinero(p.precio)}</span>
-      <button class="primario" data-vender="${i}" ${p.stock <= 0 ? "disabled" : ""}>Vender</button>
-      <button class="link" data-ini-stock="${i}" title="Registrar entrada de mercancía">+ Stock</button>
-    </div>`).join("");
+  d.hidden = false;
+}
+
+function moverSeleccion(delta) {
+  if (!opcionesInicio.length) return;
+  selInicio = (selInicio + delta + opcionesInicio.length) % opcionesInicio.length;
+  $$("#desp-inicio .opcion").forEach((el) => {
+    const si = +el.dataset.i === selInicio;
+    el.classList.toggle("sel", si);
+    if (si) el.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function elegirProducto(p) {
+  if (!p) return;
+  estado.fichaId = p.id;
+  $("#desp-inicio").hidden = true;
+  pintarFicha();
+}
+
+/* --- ficha del producto elegido: info, referencias editables y acciones --- */
+async function pintarFicha() {
+  const caja = $("#ficha-inicio");
+  const p = estado.fichaId && (await api.listar_productos("")).find((x) => x.id === estado.fichaId);
+  if (!p) { estado.fichaId = null; caja.innerHTML = ""; return; }
+  estado.ficha = p;
+  resaltarBotones(false);
+  caja.innerHTML = `
+    <div class="ficha">
+      ${fotoHTML(p)}
+      <div>
+        <div class="tit"><h3>${esc(p.tipo)}</h3>${p.categoria ? `<span class="chip">${esc(p.categoria)}</span>` : ""}
+          <span class="codigo" title="Código automático (no editable)">${esc(p.codigo || "")}</span></div>
+        <div class="etq">Sirve para — escribe y pulsa Enter para añadir otra referencia</div>
+        <div class="chips" id="ficha-refs"></div>
+      </div>
+      <div class="lado">
+        ${dispHTML(p)}
+        <span class="precio">${dinero(p.precio)}</span>
+        <div class="botones">
+          <button class="primario" data-f="vender" ${p.stock <= 0 ? "disabled" : ""}>Vender</button>
+          <button data-f="stock">+ Stock</button>
+          <button data-f="editar">Editar</button>
+          <button class="link" data-f="cerrar" title="Cerrar">✕</button>
+        </div>
+      </div>
+    </div>`;
+  chipEditor($("#ficha-refs"), [...p.refs], {
+    agregar: (r) => api.agregar_referencia(p.id, r).then((x) => { if (x.ok) { aviso(`Referencia «${r}» añadida`); cargarListas(); } return x; }),
+    quitar: (r) => api.quitar_referencia(p.id, r),
+  });
 }
 
 function formRecordatorio(texto = "") {
@@ -118,15 +278,32 @@ function formRecordatorio(texto = "") {
     "Guardar recordatorio");
 }
 
-// ------------------------------------------------------------------ INVENTARIO
+/* Si lo buscado empieza con un tipo existente ("vidrio antiespía a12"), separa
+ * el tipo y deja el resto como referencia para el producto nuevo. */
+function separarConsulta(q) {
+  const nq = norm(q);
+  const t = [...estado.tipos].sort((a, b) => b.nombre.length - a.nombre.length)
+    .find((t) => nq === norm(t.nombre) || nq.startsWith(norm(t.nombre) + " "));
+  if (!t) return { tipo: q, refs: [] };
+  const resto = q.slice(t.nombre.length).trim();
+  const canon = estado.refs.find((r) => norm(r) === norm(resto));
+  return { tipo: t.nombre, categoria: t.categoria, refs: resto ? [canon || resto] : [] };
+}
+
+// ------------------------------------------------------------------ INVENTARIO (agrupado por tipo)
 async function pintarInventario() {
-  estado.productos = await api.listar_productos(estado.qProd);
-  const filas = estado.productos.map((p) => `
+  const q = estado.qProd.trim();
+  const [ps, tipos] = await Promise.all([api.listar_productos(q), api.listar_tipos()]);
+  estado.productos = ps;
+  estado.tipos = tipos;
+  const porTipo = new Map();
+  ps.forEach((p) => { if (!porTipo.has(p.tipo_id)) porTipo.set(p.tipo_id, []); porTipo.get(p.tipo_id).push(p); });
+  const visibles = tipos.filter((t) => porTipo.has(t.id) || !q || norm(t.nombre).includes(norm(q)));
+  const fila = (p) => `
     <tr>
-      <td>${p.foto && estado.movil ? `<img class="thumb" src="${estado.movil.base}/fotos/${p.foto}?t=${estado.movil.token}" alt="">` : '<div class="thumb vacia"></div>'}</td>
-      <td>${esc(p.codigo || "—")}</td>
-      <td>${esc(p.nombre)}</td>
-      <td>${p.categoria ? `<span class="chip">${esc(p.categoria)}</span>` : ""}</td>
+      <td>${fotoHTML(p)}</td>
+      <td><div class="chips peq">${p.refs.length ? p.refs.map((r) => `<span class="chip-ref">${resaltar(r, q)}</span>`).join("") : '<span class="meta">—</span>'}</div></td>
+      <td><span class="codigo">${resaltar(p.codigo || "", q)}</span></td>
       <td class="n">${dinero(p.costo)}</td>
       <td class="n">${dinero(p.precio)}</td>
       <td class="n ${p.stock <= p.stock_min ? "stock-bajo" : ""}">${p.stock}</td>
@@ -135,10 +312,26 @@ async function pintarInventario() {
         <button class="link" data-acc="editar" data-id="${p.id}">Editar</button>
         <button class="link peligro" data-acc="borrar" data-id="${p.id}">Eliminar</button>
       </td>
-    </tr>`).join("");
-  $("#tabla-prod").innerHTML = filas;
-  $("#prod-vacio").hidden = estado.productos.length > 0;
-  $("#prod-vacio").textContent = estado.qProd ? `Sin resultados para «${estado.qProd}».` : "No hay productos. Crea el primero con «+ Producto».";
+    </tr>`;
+  $("#inv-grupos").innerHTML = visibles.map((t) => {
+    const items = porTipo.get(t.id) || [];
+    return `
+      <div class="panel grupo-inv">
+        <div class="grupo-cab">
+          <b>${resaltar(t.nombre, q)}</b>${t.categoria ? `<span class="chip">${esc(t.categoria)}</span>` : ""}
+          <span class="meta">${t.productos} producto${t.productos === 1 ? "" : "s"} · ${t.stock} und.</span>
+          <button class="link" data-t="add" data-id="${t.id}">+ Producto</button>
+          <button class="link" data-t="editar" data-id="${t.id}">Renombrar</button>
+          ${t.productos ? "" : `<button class="link peligro" data-t="borrar" data-id="${t.id}">Eliminar</button>`}
+        </div>
+        ${items.length ? `<table>
+          <thead><tr><th class="foto-col"></th><th>Sirve para</th><th>Código</th><th class="n">Costo</th><th class="n">Precio</th><th class="n">Stock</th><th></th></tr></thead>
+          <tbody>${items.map(fila).join("")}</tbody></table>`
+        : `<p class="vacio">${q ? "Ningún producto de este tipo coincide." : "Sin productos. Usa «+ Producto»."}</p>`}
+      </div>`;
+  }).join("");
+  $("#prod-vacio").hidden = visibles.length > 0;
+  $("#prod-vacio").textContent = q ? `Sin resultados para «${q}».` : "Aún no hay productos. Crea un tipo (ej.: Vidrio antiespía) y luego sus productos.";
 }
 
 function modal(titulo, camposHTML, onOk, textoOk = "Guardar") {
@@ -158,7 +351,7 @@ function modal(titulo, camposHTML, onOk, textoOk = "Guardar") {
     refrescar();
   };
   dlg.showModal();
-  dlg.querySelector("input")?.focus();
+  dlg.querySelector("input:not([disabled])")?.focus();
 }
 
 const campo = (name, label, v = "", tipo = "text", extra = "") =>
@@ -166,23 +359,42 @@ const campo = (name, label, v = "", tipo = "text", extra = "") =>
 
 function formProducto(p = {}, alGuardar) {
   const nuevo = !p.id;
+  const refs = [...(p.refs || [])];
   modal(nuevo ? "Nuevo producto" : "Editar producto",
-    campo("nombre", "Nombre *", p.nombre, "text", "required") +
-    `<div class="campos2">${campo("codigo", "Código / SKU", p.codigo)}${campo("categoria", "Categoría", p.categoria, "text", 'list="cats"')}</div>` +
-    `<datalist id="cats">${[...new Set(estado.productos.map((x) => x.categoria).filter(Boolean))].map((c) => `<option value="${esc(c)}">`).join("")}</datalist>` +
-    `<div class="campos2">${campo("costo", "Costo unitario", p.costo ?? "", "number", 'step="any" min="0"')}${campo("precio", "Precio de venta", p.precio ?? "", "number", 'step="any" min="0"')}</div>` +
+    campo("tipo", "Tipo de producto *", p.tipo ?? "", "text", 'required list="lista-tipos" placeholder="Ej.: Vidrio antiespía" autocomplete="off"') +
+    `<div class="campo"><label>Sirve para (referencias) — Enter para añadir</label><div class="chips en-form" id="form-refs"></div></div>` +
+    `<div class="campos2">${campo("categoria", "Categoría del tipo", p.categoria ?? "", "text", 'list="lista-cats" placeholder="Ej.: Vidrios" autocomplete="off"')}
+      <div class="campo"><label>Código (automático)</label><input value="${esc(p.codigo || "Se genera al guardar")}" disabled></div></div>` +
+    `<div class="campos2">${campo("costo", "Costo unitario (proveedor)", p.costo ?? "", "number", 'step="any" min="0"')}${campo("precio", "Precio de venta", p.precio ?? "", "number", 'step="any" min="0"')}</div>` +
     `<div class="campos2">${nuevo ? campo("stock", "Stock inicial", 0, "number", 'step="1" min="0"') : ""}${campo("stock_min", "Alerta de stock mínimo", p.stock_min ?? 0, "number", 'step="1" min="0"')}</div>`,
     (d) => {
-      const r = api.guardar_producto({ ...d, id: p.id });
+      const pend = editor.pendiente(); // referencia escrita sin pulsar Enter
+      if (pend && !refs.some((r) => norm(r) === norm(pend))) refs.push(pend);
+      const r = api.guardar_producto({ ...d, refs, id: p.id });
       r.then((x) => { if (x.ok) { aviso(nuevo ? "Producto creado" : "Producto actualizado"); alGuardar?.(x); } });
       return r;
     });
+  const editor = chipEditor($("#form-refs"), refs);
+  // al elegir un tipo existente, trae su categoría
+  const tipoInp = $("#form-modal [name=tipo]"), catInp = $("#form-modal [name=categoria]");
+  tipoInp.addEventListener("change", () => {
+    const t = estado.tipos.find((t) => norm(t.nombre) === norm(tipoInp.value));
+    if (t && !catInp.value) catInp.value = t.categoria || "";
+  });
+}
+
+function formTipo(t = {}) {
+  modal(t.id ? "Renombrar tipo" : "Nuevo tipo de producto",
+    campo("nombre", "Nombre del tipo *", t.nombre ?? "", "text", 'required placeholder="Ej.: Vidrio antiespía, Estuche silicón"') +
+    campo("categoria", "Categoría (opcional)", t.categoria ?? "", "text", 'list="lista-cats" placeholder="Ej.: Vidrios, Estuches"') +
+    (t.id && t.productos ? `<p class="meta">El nuevo nombre se aplicará a sus ${t.productos} producto(s).</p>` : ""),
+    (d) => { const r = api.guardar_tipo({ ...d, id: t.id }); r.then((x) => x.ok && aviso(t.id ? "Tipo actualizado" : "Tipo creado")); return r; });
 }
 
 function formEntrada(p) {
-  modal(`Entrada de stock — ${p.nombre}`,
+  modal(`Entrada de stock — ${p.nombre_completo || p.nombre}`,
     `<p class="meta">Stock actual: <strong>${p.stock}</strong>. Usa un número negativo para ajustes (merma, pérdida).</p>` +
-    `<div class="campos2">${campo("cantidad", "Cantidad", "", "number", 'step="1" required')}${campo("costo", "Costo unitario", p.costo, "number", 'step="any" min="0"')}</div>` +
+    `<div class="campos2">${campo("cantidad", "Cantidad", "", "number", 'step="1" required')}${campo("costo", "Costo unitario (proveedor)", p.costo, "number", 'step="any" min="0"')}</div>` +
     campo("nota", "Nota", "", "text", 'placeholder="Proveedor, factura…"'),
     (d) => { const r = api.entrada_stock(p.id, d.cantidad, d.costo, d.nota); r.then((x) => x.ok && aviso("Stock actualizado")); return r; },
     "Registrar");
@@ -191,10 +403,11 @@ function formEntrada(p) {
 // ------------------------------------------------------------------ VENTAS
 let sugeridos = [];
 let selSug = 0;
+let qVenta = "";
 
 async function buscarParaVenta() {
-  const q = $("#buscar-venta").value.trim();
-  sugeridos = q ? (await api.listar_productos(q)).slice(0, 8) : [];
+  qVenta = $("#buscar-venta").value.trim();
+  sugeridos = qVenta ? agrupar(await api.listar_productos(qVenta)).flatMap((g) => g.items).slice(0, 10) : [];
   selSug = 0;
   pintarSugerencias();
 }
@@ -202,18 +415,19 @@ async function buscarParaVenta() {
 function pintarSugerencias() {
   $("#sugerencias").innerHTML = sugeridos.map((p, i) => `
     <li data-i="${i}" class="${i === selSug ? "sel" : ""} ${p.stock <= 0 ? "agotado" : ""}">
-      <span>${esc(p.nombre)} <span class="meta">${esc(p.codigo || "")}</span></span>
+      <span><b>${resaltar(p.tipo, qVenta)}</b><br><span class="meta">${refsHTML(p, qVenta)}</span></span>
       <span class="meta">${p.stock > 0 ? `${p.stock} disp. · ${dinero(p.precio)}` : "Agotado"}</span>
     </li>`).join("");
 }
 
 function agregarAlCarrito(p) {
   if (!p || p.stock <= 0) return aviso("Producto agotado", true);
+  const nombre = p.nombre_completo || p.nombre;
   const ya = estado.carrito.find((x) => x.id === p.id);
   if (ya) {
-    if (ya.cantidad >= p.stock) return aviso(`Solo hay ${p.stock} de «${p.nombre}»`, true);
+    if (ya.cantidad >= p.stock) return aviso(`Solo hay ${p.stock} de «${nombre}»`, true);
     ya.cantidad++;
-  } else estado.carrito.push({ id: p.id, nombre: p.nombre, cantidad: 1, precio: p.precio, stock: p.stock });
+  } else estado.carrito.push({ id: p.id, nombre, cantidad: 1, precio: p.precio, stock: p.stock });
   $("#buscar-venta").value = "";
   sugeridos = [];
   pintarSugerencias();
@@ -251,7 +465,6 @@ async function pintarVentas() {
 }
 
 function venderDesdeInicio(p) {
-  $("#buscar-inicio").value = "";
   irA("ventas");
   agregarAlCarrito(p);
 }
@@ -340,31 +553,43 @@ function enlazar() {
     localStorage.setItem("tema", t);
   };
 
-  // inicio: consulta de disponibilidad
-  const bi = $("#buscar-inicio");
-  bi.addEventListener("input", debounce(buscarEnInicio, 150));
+  // inicio: buscador de disponibilidad
+  const bi = $("#buscar-inicio"), desp = $("#desp-inicio");
+  bi.addEventListener("input", debounce(buscarEnInicio, 120));
+  bi.addEventListener("focus", () => { if (bi.value.trim()) buscarEnInicio(); });
   bi.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { bi.value = ""; buscarEnInicio(); }
-    if (e.key === "Enter" && estado.resInicio?.length === 1 && estado.resInicio[0].stock > 0) venderDesdeInicio(estado.resInicio[0]);
+    if (e.key === "ArrowDown") { e.preventDefault(); moverSeleccion(1); }
+    if (e.key === "ArrowUp") { e.preventDefault(); moverSeleccion(-1); }
+    if (e.key === "Enter" && !desp.hidden && opcionesInicio.length) { e.preventDefault(); elegirProducto(opcionesInicio[selInicio]); }
+    if (e.key === "Escape") { if (!desp.hidden) desp.hidden = true; else { bi.value = ""; resaltarBotones(false); } }
   });
-  const registrarDesdeInicio = () => formProducto({ nombre: bi.value.trim() });
+  document.addEventListener("mousedown", (e) => { if (!e.target.closest(".buscador")) desp.hidden = true; });
+  const registrarDesdeInicio = () => formProducto(separarConsulta(bi.value.trim()), (x) => { estado.fichaId = x.id; });
   const recordarDesdeInicio = () => formRecordatorio(bi.value.trim());
   $("#ini-registrar").onclick = registrarDesdeInicio;
   $("#ini-recordar").onclick = recordarDesdeInicio;
-  $("#resultados-inicio").addEventListener("click", (e) => {
-    const b = e.target.closest("button");
-    if (!b) return;
-    if (b.dataset.ini === "registrar") registrarDesdeInicio();
-    if (b.dataset.ini === "recordar") recordarDesdeInicio();
-    if (b.dataset.vender) venderDesdeInicio(estado.resInicio[+b.dataset.vender]);
-    if (b.dataset.iniStock) formEntrada(estado.resInicio[+b.dataset.iniStock]);
+  desp.addEventListener("click", (e) => {
+    const op = e.target.closest(".opcion");
+    if (op) return elegirProducto(opcionesInicio[+op.dataset.i]);
+    const b = e.target.closest("button[data-ini]");
+    if (b?.dataset.ini === "registrar") { desp.hidden = true; registrarDesdeInicio(); }
+    if (b?.dataset.ini === "recordar") { desp.hidden = true; recordarDesdeInicio(); }
+  });
+  $("#ficha-inicio").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-f]");
+    const p = estado.ficha;
+    if (!b || !p) return;
+    if (b.dataset.f === "vender") venderDesdeInicio(p);
+    if (b.dataset.f === "stock") formEntrada(p);
+    if (b.dataset.f === "editar") formProducto(p);
+    if (b.dataset.f === "cerrar") { estado.fichaId = null; pintarFicha(); bi.focus(); }
   });
   $("#recordatorios").addEventListener("click", async (e) => {
     const reg = e.target.closest("[data-rec-reg]"), x = e.target.closest("[data-rec-x]");
     if (reg) {
       const r = estado.recordatorios.find((r) => r.id === +reg.dataset.recReg);
       // al guardar el producto, el recordatorio se da por resuelto
-      formProducto({ nombre: r.texto }, () => api.resolver_recordatorio(r.id).then(refrescar));
+      formProducto(separarConsulta(r.texto), () => api.resolver_recordatorio(r.id).then(refrescar));
     }
     if (x && confirm("¿Descartar este recordatorio?")) { await api.resolver_recordatorio(+x.dataset.recX); refrescar(); }
   });
@@ -372,13 +597,25 @@ function enlazar() {
   // inventario
   $("#buscar-prod").addEventListener("input", debounce((e) => { estado.qProd = e.target.value; pintarInventario(); }));
   $("#nuevo-prod").onclick = () => formProducto();
-  $("#tabla-prod").addEventListener("click", async (e) => {
-    const b = e.target.closest("button[data-acc]");
+  $("#nuevo-tipo").onclick = () => formTipo();
+  $("#inv-grupos").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-acc], button[data-t]");
     if (!b) return;
+    if (b.dataset.t) {
+      const t = estado.tipos.find((x) => x.id === +b.dataset.id);
+      if (b.dataset.t === "add") formProducto({ tipo: t.nombre, categoria: t.categoria });
+      if (b.dataset.t === "editar") formTipo(t);
+      if (b.dataset.t === "borrar" && confirm(`¿Eliminar el tipo «${t.nombre}»?`)) {
+        const r = await api.eliminar_tipo(t.id);
+        r.ok ? aviso("Tipo eliminado") : aviso(r.error, true);
+        refrescar();
+      }
+      return;
+    }
     const p = estado.productos.find((x) => x.id === +b.dataset.id);
     if (b.dataset.acc === "editar") formProducto(p);
     if (b.dataset.acc === "entrada") formEntrada(p);
-    if (b.dataset.acc === "borrar" && confirm(`¿Eliminar «${p.nombre}»? El historial de ventas se conserva.`)) {
+    if (b.dataset.acc === "borrar" && confirm(`¿Eliminar «${p.nombre_completo}»? El historial de ventas se conserva.`)) {
       await api.eliminar_producto(p.id);
       aviso("Producto eliminado");
       refrescar();
@@ -486,6 +723,7 @@ window.addEventListener("pywebviewready", async () => {
   enlazarExtras();
   api.version().then((v) => ($("#version").textContent = "v" + v));
   estado.movil = await api.info_movil();
+  await cargarListas();
   irA("inicio");
   api.buscar_actualizacion().then((u) => {
     if (!u.hay) return;

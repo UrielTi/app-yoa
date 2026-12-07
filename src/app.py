@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import unicodedata
 import urllib.request
 import uuid
 import datetime as dt
@@ -101,11 +102,36 @@ CREATE TABLE IF NOT EXISTS recordatorios (
     resuelto    INTEGER NOT NULL DEFAULT 0,
     resuelto_en TEXT
 );
+CREATE TABLE IF NOT EXISTS tipos (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre    TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    categoria TEXT DEFAULT '',
+    creado    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS referencias (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+CREATE TABLE IF NOT EXISTS producto_refs (
+    producto_id   INTEGER NOT NULL REFERENCES productos(id),
+    referencia_id INTEGER NOT NULL REFERENCES referencias(id),
+    PRIMARY KEY (producto_id, referencia_id)
+);
 """
 
 
 def ahora() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def normalizar(s: str) -> str:
+    """Minúsculas y sin tildes, para buscar sin importar cómo se escriba."""
+    s = unicodedata.normalize("NFD", str(s or "").lower())
+    return "".join(c for c in s if unicodedata.category(c) != "Mn")
+
+
+def nombre_completo(tipo: str, refs: list) -> str:
+    return f"{tipo} · {', '.join(refs)}" if refs else tipo
 
 
 def conectar() -> sqlite3.Connection:
@@ -162,6 +188,14 @@ class Api:
             cols = [r["name"] for r in con.execute("PRAGMA table_info(productos)")]
             if "foto" not in cols:
                 con.execute("ALTER TABLE productos ADD COLUMN foto TEXT")
+            if "tipo_id" not in cols:
+                con.execute("ALTER TABLE productos ADD COLUMN tipo_id INTEGER")
+            # migración: productos sin tipo → el tipo es su nombre; productos sin código → código automático
+            for p in con.execute("SELECT id, nombre, categoria FROM productos WHERE tipo_id IS NULL").fetchall():
+                con.execute("UPDATE productos SET tipo_id=? WHERE id=?",
+                            (self._tipo_id(con, p["nombre"], p["categoria"]), p["id"]))
+            for p in con.execute("SELECT id, nombre FROM productos WHERE activo=1 AND (codigo IS NULL OR codigo='')").fetchall():
+                con.execute("UPDATE productos SET codigo=? WHERE id=?", (self._nuevo_codigo(con, p["nombre"]), p["id"]))
         FOTOS_DIR.mkdir(parents=True, exist_ok=True)
         self.cambios = 0          # sube cada vez que el celular cambia algo; la UI lo consulta
         self.puerto = None
@@ -253,40 +287,180 @@ class Api:
         return {"ok": True}
 
     # ---------- productos
+    # Un producto = un TIPO ("Vidrio antiespía") + las REFERENCIAS que le sirven (A12, G22…),
+    # con su propio stock y precio. productos.nombre guarda el nombre del tipo (sincronizado).
+    def _productos_con_refs(self, con, where: str = "p.activo = 1", args=()):
+        prods = filas(con.execute(
+            f"""SELECT p.*, t.nombre AS tipo, t.categoria AS tipo_categoria
+                FROM productos p LEFT JOIN tipos t ON t.id = p.tipo_id
+                WHERE {where}""", args))
+        refs = {}
+        for r in con.execute(
+                """SELECT pr.producto_id, r.nombre FROM producto_refs pr
+                   JOIN referencias r ON r.id = pr.referencia_id ORDER BY r.nombre COLLATE NOCASE"""):
+            refs.setdefault(r["producto_id"], []).append(r["nombre"])
+        for p in prods:
+            p["tipo"] = p["tipo"] or p["nombre"]
+            p["categoria"] = p["tipo_categoria"] or p["categoria"] or ""
+            p["refs"] = refs.get(p["id"], [])
+            p["nombre_completo"] = nombre_completo(p["tipo"], p["refs"])
+        return prods
+
     def listar_productos(self, q: str = ""):
-        q = f"%{(q or '').strip()}%"
+        """Búsqueda por palabras: todas deben aparecer en tipo, referencias, categoría o código
+        (sin importar mayúsculas ni tildes). Ej.: «vidrio a12»."""
+        tokens = normalizar(q).split()
         with conectar() as con:
-            return filas(con.execute(
-                """SELECT * FROM productos
-                   WHERE activo = 1 AND (nombre LIKE ? OR codigo LIKE ? OR categoria LIKE ?)
-                   ORDER BY nombre COLLATE NOCASE""", (q, q, q)))
+            prods = self._productos_con_refs(con)
+        if tokens:
+            def coincide(p):
+                texto = normalizar(" ".join([p["tipo"], p["categoria"], p["codigo"] or "", *p["refs"]]))
+                return all(t in texto for t in tokens)
+            prods = [p for p in prods if coincide(p)]
+        prods.sort(key=lambda p: (normalizar(p["tipo"]), normalizar(", ".join(p["refs"]))))
+        return prods
+
+    @staticmethod
+    def _por_nombre(con, tabla: str, nombre: str, excluir: int = 0):
+        """Fila de `tabla` con ese nombre, sin importar mayúsculas, tildes ni espacios dobles."""
+        objetivo = normalizar(" ".join(nombre.split()))
+        for fila in con.execute(f"SELECT * FROM {tabla} WHERE id != ?", (excluir,)):
+            if normalizar(fila["nombre"]) == objetivo:
+                return fila
+        return None
+
+    def _tipo_id(self, con, nombre: str, categoria: str | None = None) -> int:
+        """Busca el tipo por nombre (sin distinguir mayúsculas) o lo crea."""
+        nombre = " ".join(nombre.split())
+        fila = self._por_nombre(con, "tipos", nombre)
+        if fila:
+            if categoria is not None and categoria.strip() and categoria.strip() != fila["categoria"]:
+                con.execute("UPDATE tipos SET categoria=? WHERE id=?", (categoria.strip(), fila["id"]))
+            return fila["id"]
+        return con.execute("INSERT INTO tipos (nombre, categoria, creado) VALUES (?,?,?)",
+                           (nombre, (categoria or "").strip(), ahora())).lastrowid
+
+    def _nuevo_codigo(self, con, nombre: str) -> str:
+        """Código automático: letras del nombre + 3 dígitos al azar, sin repetir. Ej.: VIDANT-482."""
+        palabras = [w for w in re.sub(r"[^A-Z0-9 ]", "", normalizar(nombre).upper()).split() if w]
+        prefijo = "".join(w[:3] for w in palabras[:2]) or "PRD"
+        for digitos in (3, 3, 3, 3, 3, 4, 4, 5):
+            codigo = f"{prefijo}-{secrets.randbelow(9 * 10 ** (digitos - 1)) + 10 ** (digitos - 1)}"
+            if not con.execute("SELECT 1 FROM productos WHERE codigo=?", (codigo,)).fetchone():
+                return codigo
+        return f"{prefijo}-{uuid.uuid4().hex[:6].upper()}"
+
+    def _poner_refs(self, con, pid: int, refs: list):
+        con.execute("DELETE FROM producto_refs WHERE producto_id=?", (pid,))
+        vistos = set()
+        for r in refs or []:
+            r = " ".join(str(r).split())
+            if not r or normalizar(r) in vistos:
+                continue
+            vistos.add(normalizar(r))
+            fila = self._por_nombre(con, "referencias", r)
+            rid = fila["id"] if fila else con.execute("INSERT INTO referencias (nombre) VALUES (?)", (r,)).lastrowid
+            con.execute("INSERT OR IGNORE INTO producto_refs (producto_id, referencia_id) VALUES (?,?)", (pid, rid))
+
+    def _duplicado(self, con, tipo_id: int, refs: list, excluir: int = 0):
+        clave = lambda lista: sorted({normalizar(" ".join(str(r).split())) for r in lista if str(r).strip()})
+        objetivo = clave(refs)
+        for p in self._productos_con_refs(con, "p.activo = 1 AND p.tipo_id = ? AND p.id != ?", (tipo_id, excluir)):
+            if clave(p["refs"]) == objetivo:
+                return p
+        return None
 
     def guardar_producto(self, p: dict):
-        nombre = (p.get("nombre") or "").strip()
+        tipo = " ".join((p.get("tipo") or p.get("nombre") or "").split())
+        if not tipo:
+            return {"ok": False, "error": "El tipo de producto es obligatorio"}
+        refs = p.get("refs")
+        if isinstance(refs, str):
+            refs = [r for r in refs.split(",")]
+        with conectar() as con:
+            tid = self._tipo_id(con, tipo, p.get("categoria"))
+            tipo = con.execute("SELECT nombre FROM tipos WHERE id=?", (tid,)).fetchone()["nombre"]
+            pid = int(p["id"]) if p.get("id") else 0
+            if refs is not None:
+                dup = self._duplicado(con, tid, refs, pid)
+                if dup:
+                    return {"ok": False, "error": f"Ya existe «{dup['nombre_completo']}» ({dup['codigo']})"}
+            valores = (tid, tipo, float(p.get("costo") or 0), float(p.get("precio") or 0), int(p.get("stock_min") or 0))
+            if pid:
+                con.execute("""UPDATE productos SET tipo_id=?, nombre=?, costo=?, precio=?, stock_min=?,
+                               actualizado=? WHERE id=?""", (*valores, ahora(), pid))
+            else:
+                pid = con.execute(
+                    """INSERT INTO productos (tipo_id, nombre, costo, precio, stock_min, codigo, stock, creado, actualizado)
+                       VALUES (?,?,?,?,?,?,0,?,?)""", (*valores, self._nuevo_codigo(con, tipo), ahora(), ahora())).lastrowid
+                inicial = int(p.get("stock") or 0)
+                if inicial > 0:
+                    self._entrada(con, pid, inicial, valores[2], "Stock inicial")
+            if refs is not None:
+                self._poner_refs(con, pid, refs)
+        return {"ok": True, "id": pid}
+
+    def agregar_referencia(self, pid: int, ref: str):
+        ref = " ".join((ref or "").split())
+        if not ref:
+            return {"ok": False, "error": "Escribe la referencia"}
+        with conectar() as con:
+            p = self._productos_con_refs(con, "p.id = ?", (int(pid),))
+            if not p:
+                return {"ok": False, "error": "Producto no encontrado"}
+            nuevas = p[0]["refs"] + [ref]
+            dup = self._duplicado(con, p[0]["tipo_id"], nuevas, int(pid))
+            if dup:
+                return {"ok": False, "error": f"Ya existe «{dup['nombre_completo']}» ({dup['codigo']})"}
+            self._poner_refs(con, int(pid), nuevas)
+        return {"ok": True}
+
+    def quitar_referencia(self, pid: int, ref: str):
+        with conectar() as con:
+            p = self._productos_con_refs(con, "p.id = ?", (int(pid),))
+            if not p:
+                return {"ok": False, "error": "Producto no encontrado"}
+            self._poner_refs(con, int(pid), [r for r in p[0]["refs"] if normalizar(r) != normalizar(ref)])
+        return {"ok": True}
+
+    def listar_referencias(self):
+        with conectar() as con:
+            return [r["nombre"] for r in con.execute(
+                """SELECT DISTINCT r.nombre FROM referencias r JOIN producto_refs pr ON pr.referencia_id = r.id
+                   JOIN productos p ON p.id = pr.producto_id AND p.activo = 1 ORDER BY r.nombre COLLATE NOCASE""")]
+
+    # ---------- tipos de producto
+    def listar_tipos(self):
+        with conectar() as con:
+            return filas(con.execute(
+                """SELECT t.*, COUNT(p.id) AS productos, COALESCE(SUM(p.stock),0) AS stock
+                   FROM tipos t LEFT JOIN productos p ON p.tipo_id = t.id AND p.activo = 1
+                   GROUP BY t.id ORDER BY t.categoria COLLATE NOCASE, t.nombre COLLATE NOCASE"""))
+
+    def guardar_tipo(self, t: dict):
+        nombre = " ".join((t.get("nombre") or "").split())
         if not nombre:
-            return {"ok": False, "error": "El nombre es obligatorio"}
-        codigo = (p.get("codigo") or "").strip() or None
-        datos = (codigo, nombre, (p.get("categoria") or "").strip(),
-                 float(p.get("costo") or 0), float(p.get("precio") or 0),
-                 int(p.get("stock_min") or 0))
-        try:
-            with conectar() as con:
-                if p.get("id"):
-                    con.execute("""UPDATE productos SET codigo=?, nombre=?, categoria=?, costo=?,
-                                   precio=?, stock_min=?, actualizado=? WHERE id=?""",
-                                (*datos, ahora(), int(p["id"])))
-                else:
-                    cur = con.execute("""INSERT INTO productos
-                        (codigo, nombre, categoria, costo, precio, stock_min, stock, creado, actualizado)
-                        VALUES (?,?,?,?,?,?,0,?,?)""", (*datos, ahora(), ahora()))
-                    inicial = int(p.get("stock") or 0)
-                    if inicial > 0:
-                        self._entrada(con, cur.lastrowid, inicial, datos[3], "Stock inicial")
-                    self.cambios += 1
-                    return {"ok": True, "id": cur.lastrowid}
-            return {"ok": True}
-        except sqlite3.IntegrityError:
-            return {"ok": False, "error": f"Ya existe un producto con el código «{codigo}»"}
+            return {"ok": False, "error": "Escribe el nombre del tipo"}
+        categoria = (t.get("categoria") or "").strip()
+        with conectar() as con:
+            otro = self._por_nombre(con, "tipos", nombre, int(t.get("id") or 0))
+            if otro:
+                return {"ok": False, "error": f"Ya existe el tipo «{otro['nombre']}»"}
+            if t.get("id"):
+                con.execute("UPDATE tipos SET nombre=?, categoria=? WHERE id=?", (nombre, categoria, int(t["id"])))
+                con.execute("UPDATE productos SET nombre=?, actualizado=? WHERE tipo_id=?", (nombre, ahora(), int(t["id"])))
+                tid = int(t["id"])
+            else:
+                tid = con.execute("INSERT INTO tipos (nombre, categoria, creado) VALUES (?,?,?)",
+                                  (nombre, categoria, ahora())).lastrowid
+        return {"ok": True, "id": tid}
+
+    def eliminar_tipo(self, tid: int):
+        with conectar() as con:
+            if con.execute("SELECT 1 FROM productos WHERE tipo_id=? AND activo=1", (int(tid),)).fetchone():
+                return {"ok": False, "error": "Este tipo todavía tiene productos"}
+            con.execute("DELETE FROM tipos WHERE id=?", (int(tid),))
+        return {"ok": True}
 
     def eliminar_producto(self, pid: int):
         with conectar() as con:
@@ -336,19 +510,20 @@ class Api:
                 cant = int(it.get("cantidad") or 0)
                 if not prod or cant <= 0:
                     return {"ok": False, "error": "Hay un producto inválido en la venta"}
+                nom = self._productos_con_refs(con, "p.id = ?", (prod["id"],))[0]["nombre_completo"]
                 if prod["stock"] < cant:
-                    return {"ok": False, "error": f"Stock insuficiente de «{prod['nombre']}» (quedan {prod['stock']})"}
+                    return {"ok": False, "error": f"Stock insuficiente de «{nom}» (quedan {prod['stock']})"}
                 precio = float(it.get("precio", prod["precio"]))
-                lineas.append((prod, cant, precio))
+                lineas.append((prod, cant, precio, nom))
                 total += precio * cant
                 costo_total += prod["costo"] * cant
             cur = con.execute("INSERT INTO ventas (fecha, total, costo, nota) VALUES (?,?,?,?)",
                               (ahora(), round(total, 2), round(costo_total, 2), nota or ""))
             vid = cur.lastrowid
-            for prod, cant, precio in lineas:
+            for prod, cant, precio, nom in lineas:
                 con.execute("""INSERT INTO venta_items (venta_id, producto_id, nombre, cantidad,
                                precio_unit, costo_unit, subtotal) VALUES (?,?,?,?,?,?,?)""",
-                            (vid, prod["id"], prod["nombre"], cant, precio, prod["costo"], round(precio * cant, 2)))
+                            (vid, prod["id"], nom, cant, precio, prod["costo"], round(precio * cant, 2)))
                 con.execute("UPDATE productos SET stock = stock - ?, actualizado=? WHERE id=?",
                             (cant, ahora(), prod["id"]))
         return {"ok": True, "id": vid, "total": round(total, 2)}
@@ -419,9 +594,10 @@ class Api:
     def tablero(self):
         hoy = dt.date.today().isoformat()
         res = {"dia": self.resumen("dia", hoy)["totales"]}
+        res["bajo_stock"] = sorted(
+            [{"id": p["id"], "nombre": p["nombre_completo"], "stock": p["stock"], "stock_min": p["stock_min"]}
+             for p in self.listar_productos() if p["stock"] <= p["stock_min"]], key=lambda p: p["stock"])
         with conectar() as con:
-            res["bajo_stock"] = filas(con.execute(
-                "SELECT id, nombre, stock, stock_min FROM productos WHERE activo=1 AND stock <= stock_min ORDER BY stock"))
             inv = con.execute(
                 """SELECT COALESCE(SUM(stock*costo),0) AS invertido, COALESCE(SUM(stock*precio),0) AS a_precio,
                           COALESCE(SUM(stock),0) AS unidades, COUNT(*) AS productos
