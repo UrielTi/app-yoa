@@ -26,6 +26,7 @@ const estado = {
   qHist: "",
   carrito: [], // {id, nombre, cantidad, precio, stock}
   fichaId: null,
+  metodo: null, // método de pago elegido para la venta en curso
   periodo: "dia",
   fechaRef: hoyISO(),
 };
@@ -95,7 +96,8 @@ function agrupar(ps) {
 
 /* Listas para autocompletar: tipos, categorías y referencias ya usadas. */
 async function cargarListas() {
-  const [tipos, refs] = await Promise.all([api.listar_tipos(), api.listar_referencias()]);
+  const [tipos, refs, metodos] = await Promise.all([api.listar_tipos(), api.listar_referencias(), api.metodos_pago()]);
+  $("#lista-metodos").innerHTML = metodos.otros.map((m) => `<option value="${esc(m)}">`).join("");
   estado.tipos = tipos;
   estado.refs = refs;
   const opts = (xs) => xs.map((x) => `<option value="${esc(x)}">`).join("");
@@ -178,7 +180,7 @@ async function pintarInicio() {
   const hoy = hoyISO();
   const ult = (await api.listar_ventas("", 50)).filter((v) => !v.anulada && v.fecha.startsWith(hoy));
   $("#ultimas-ventas").innerHTML = ult.length
-    ? ult.slice(0, 8).map((v) => `<li><span>${esc(v.items.map((i) => i.nombre).join(", "))}<br><span class="meta">${fechaCorta(v.fecha)}</span></span><strong>${dinero(v.total)}</strong></li>`).join("")
+    ? ult.slice(0, 8).map((v) => `<li><span>${esc(v.items.map((i) => i.nombre).join(", "))}<br><span class="meta">${fechaCorta(v.fecha)} · ${esc(v.metodo_pago || "Efectivo")}</span></span><strong>${dinero(v.total)}</strong></li>`).join("")
     : `<li class="meta">Aún no hay ventas hoy</li>`;
   await pintarFicha();
 }
@@ -472,8 +474,19 @@ async function pintarVentas() {
       <div class="fila"><span><span class="meta">#${v.id} · ${fechaCorta(v.fecha)}</span></span>
         <span><strong>${dinero(v.total)}</strong>${v.anulada ? ' <span class="chip">anulada</span>' : ` <button class="link peligro" data-anular="${v.id}" title="Anular y devolver stock">Anular</button>`}</span></div>
       <div>${v.items.map((i) => `${i.cantidad}× ${esc(i.nombre)}`).join(" · ")}</div>
+      <div class="fila"><span class="chip-metodo">${esc(v.metodo_pago || "Efectivo")}</span>
+        ${v.comprobante ? `<button class="ver-comp" data-comp="${esc(v.comprobante)}" data-vid="${v.id}">📎 Ver comprobante</button>`
+          : (!v.anulada && (v.metodo_pago || "Efectivo") !== "Efectivo") ? `<span class="falta-comp" title="Tómale foto desde el celular: pestaña Ventas">📷 Falta comprobante</span>` : ""}</div>
       ${v.nota ? `<div class="meta">${esc(v.nota)}</div>` : ""}
     </li>`).join("") : `<li class="meta">${estado.qHist ? "Sin resultados" : "Aún no hay ventas"}</li>`;
+}
+
+function elegirMetodo(m) {
+  estado.metodo = m;
+  $$("#metodos button").forEach((b) => b.classList.toggle("activo", b.dataset.m === m));
+  $("#metodos").classList.remove("falta");
+  $("#metodo-otro").hidden = m !== "otra";
+  if (m === "otra") $("#metodo-otro").focus(); else $("#metodo-otro").value = "";
 }
 
 function venderDesdeInicio(p) {
@@ -483,10 +496,17 @@ function venderDesdeInicio(p) {
 
 async function cobrar() {
   if (!estado.carrito.length) return aviso("Agrega productos a la venta", true);
-  const r = await api.registrar_venta(estado.carrito.map(({ id, cantidad, precio }) => ({ id, cantidad, precio })), $("#nota-venta").value);
+  const metodo = estado.metodo === "otra" ? $("#metodo-otro").value.trim() : estado.metodo;
+  if (!metodo) {
+    $("#metodos").classList.add("falta");
+    (estado.metodo === "otra" ? $("#metodo-otro") : $("#metodos button")).focus();
+    return aviso(estado.metodo === "otra" ? "Escribe cuál fue el método de pago" : "Elige el método de pago", true);
+  }
+  const r = await api.registrar_venta(estado.carrito.map(({ id, cantidad, precio }) => ({ id, cantidad, precio })), $("#nota-venta").value, metodo);
   if (!r.ok) return aviso(r.error, true);
   estado.carrito = [];
   $("#nota-venta").value = "";
+  elegirMetodo(null);
   aviso(`Venta #${r.id} registrada · ${dinero(r.total)}`);
   refrescar();
 }
@@ -504,6 +524,9 @@ async function pintarReportes() {
     k("Ventas", t.ventas) + k("Unidades", t.unidades) + k("Ticket promedio", dinero(t.ticket));
   $("#top").innerHTML = r.top.length
     ? r.top.map((p) => `<tr><td>${esc(p.nombre)}</td><td class="n">${p.unidades}</td><td class="n">${dinero(p.total)}</td></tr>`).join("")
+    : `<tr><td colspan="3" class="vacio">Sin ventas en este periodo</td></tr>`;
+  $("#por-metodo").innerHTML = r.por_metodo.length
+    ? r.por_metodo.map((m) => `<tr><td>${esc(m.metodo)}</td><td class="n">${m.ventas}</td><td class="n">${dinero(m.total)}</td></tr>`).join("")
     : `<tr><td colspan="3" class="vacio">Sin ventas en este periodo</td></tr>`;
   grafico(r.serie);
 }
@@ -663,8 +686,17 @@ function enlazar() {
     if (b) { estado.carrito.splice(+b.dataset.quitar, 1); pintarCarrito(); }
   });
   $("#cobrar").onclick = cobrar;
+  $("#metodos").addEventListener("click", (e) => { const b = e.target.closest("button[data-m]"); if (b) elegirMetodo(b.dataset.m); });
+  $("#metodo-otro").addEventListener("keydown", (e) => { if (e.key === "Enter") cobrar(); });
   $("#buscar-hist").addEventListener("input", debounce((e) => { estado.qHist = e.target.value; pintarVentas(); }));
   $("#historial").addEventListener("click", async (e) => {
+    const c = e.target.closest("[data-comp]");
+    if (c && estado.movil?.ok) {
+      $("#comp-titulo").textContent = `Comprobante de la venta #${c.dataset.vid}`;
+      $("#comp-img").src = `${estado.movil.base}/fotos/${c.dataset.comp}?t=${estado.movil.token}`;
+      $("#modal-comprobante").showModal();
+      return;
+    }
     const b = e.target.closest("[data-anular]");
     if (b && confirm(`¿Anular la venta #${b.dataset.anular}? El stock se devolverá al inventario.`)) {
       const r = await api.anular_venta(+b.dataset.anular);
@@ -708,6 +740,7 @@ function enlazarExtras() {
     $("#modal-movil").showModal();
   };
   $("#cerrar-movil").onclick = () => $("#modal-movil").close();
+  $("#comp-cerrar").onclick = () => $("#modal-comprobante").close();
 
   // Reactividad: si el celular sube una foto o crea un producto, la PC se actualiza sola.
   let ultimo = null;

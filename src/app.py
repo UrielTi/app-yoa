@@ -190,6 +190,11 @@ class Api:
                 con.execute("ALTER TABLE productos ADD COLUMN foto TEXT")
             if "tipo_id" not in cols:
                 con.execute("ALTER TABLE productos ADD COLUMN tipo_id INTEGER")
+            vcols = [r["name"] for r in con.execute("PRAGMA table_info(ventas)")]
+            if "metodo_pago" not in vcols:
+                con.execute("ALTER TABLE ventas ADD COLUMN metodo_pago TEXT DEFAULT 'Efectivo'")
+            if "comprobante" not in vcols:
+                con.execute("ALTER TABLE ventas ADD COLUMN comprobante TEXT")
             if "ubicacion" not in cols:
                 con.execute("ALTER TABLE productos ADD COLUMN ubicacion TEXT DEFAULT ''")
             # migración: productos sin tipo → el tipo es su nombre; productos sin código → código automático
@@ -200,6 +205,7 @@ class Api:
                 con.execute("UPDATE productos SET codigo=? WHERE id=?", (self._nuevo_codigo(con, p["nombre"]), p["id"]))
         FOTOS_DIR.mkdir(parents=True, exist_ok=True)
         self.cambios = 0          # sube cada vez que el celular cambia algo; la UI lo consulta
+        self.cambios_ventas = 0   # sube con cada venta nueva o anulada; el celular lo consulta
         self.puerto = None
         self._url_update = None
         self.token = self._leer_token()
@@ -507,9 +513,13 @@ class Api:
                    ORDER BY e.id DESC LIMIT ?""", (int(limite),)))
 
     # ---------- ventas
-    def registrar_venta(self, items: list, nota: str = ""):
+    def registrar_venta(self, items: list, nota: str = "", metodo: str = ""):
+        """Una venta puede tener varios productos (un "pack"): 1 vidrio + 1 estuche + 1 cargador."""
         if not items:
             return {"ok": False, "error": "La venta no tiene productos"}
+        metodo = " ".join(str(metodo or "").split())
+        if not metodo:
+            return {"ok": False, "error": "Elige el método de pago"}
         with conectar() as con:
             total = costo_total = 0.0
             lineas = []
@@ -526,8 +536,8 @@ class Api:
                 lineas.append((prod, cant, precio, nom))
                 total += precio * cant
                 costo_total += prod["costo"] * cant
-            cur = con.execute("INSERT INTO ventas (fecha, total, costo, nota) VALUES (?,?,?,?)",
-                              (ahora(), round(total, 2), round(costo_total, 2), nota or ""))
+            cur = con.execute("INSERT INTO ventas (fecha, total, costo, nota, metodo_pago) VALUES (?,?,?,?,?)",
+                              (ahora(), round(total, 2), round(costo_total, 2), nota or "", metodo))
             vid = cur.lastrowid
             for prod, cant, precio, nom in lineas:
                 con.execute("""INSERT INTO venta_items (venta_id, producto_id, nombre, cantidad,
@@ -535,9 +545,35 @@ class Api:
                             (vid, prod["id"], nom, cant, precio, prod["costo"], round(precio * cant, 2)))
                 con.execute("UPDATE productos SET stock = stock - ?, actualizado=? WHERE id=?",
                             (cant, ahora(), prod["id"]))
+        self.cambios_ventas += 1
         return {"ok": True, "id": vid, "total": round(total, 2)}
 
+    def guardar_comprobante(self, vid: int, datos: bytes):
+        """Foto de la captura de la transferencia, tomada desde el celular."""
+        if not datos.startswith(b"\xff\xd8"):
+            return {"ok": False, "error": "La imagen debe ser JPEG"}
+        with conectar() as con:
+            v = con.execute("SELECT comprobante FROM ventas WHERE id=?", (int(vid),)).fetchone()
+            if not v:
+                return {"ok": False, "error": "Venta no encontrada"}
+            nombre = f"venta{int(vid)}_{uuid.uuid4().hex[:8]}.jpg"
+            (FOTOS_DIR / nombre).write_bytes(datos)
+            con.execute("UPDATE ventas SET comprobante=? WHERE id=?", (nombre, int(vid)))
+            if v["comprobante"]:
+                (FOTOS_DIR / v["comprobante"]).unlink(missing_ok=True)
+        self.cambios += 1
+        return {"ok": True, "comprobante": nombre}
+
+    def metodos_pago(self):
+        """Métodos fijos + los "otros" que ya se hayan usado (para autocompletar)."""
+        fijos = ["Efectivo", "Nequi", "Nu", "Bancolombia"]
+        with conectar() as con:
+            otros = [r[0] for r in con.execute(
+                "SELECT DISTINCT metodo_pago FROM ventas WHERE metodo_pago IS NOT NULL AND metodo_pago != ''")]
+        return {"fijos": fijos, "otros": sorted({o for o in otros if o not in fijos}, key=str.lower)}
+
     def anular_venta(self, vid: int):
+        self.cambios_ventas += 1
         with conectar() as con:
             v = con.execute("SELECT * FROM ventas WHERE id=?", (int(vid),)).fetchone()
             if not v or v["anulada"]:
@@ -553,8 +589,9 @@ class Api:
             if q:
                 ventas = filas(con.execute(
                     """SELECT DISTINCT v.* FROM ventas v JOIN venta_items i ON i.venta_id = v.id
-                       WHERE i.nombre LIKE ? OR v.nota LIKE ? OR v.fecha LIKE ? OR CAST(v.id AS TEXT) = ?
-                       ORDER BY v.id DESC LIMIT ?""", (f"%{q}%", f"%{q}%", f"{q}%", q.lstrip("#"), int(limite))))
+                       WHERE i.nombre LIKE ? OR v.nota LIKE ? OR v.metodo_pago LIKE ? OR v.fecha LIKE ?
+                             OR CAST(v.id AS TEXT) = ?
+                       ORDER BY v.id DESC LIMIT ?""", (f"%{q}%", f"%{q}%", f"%{q}%", f"{q}%", q.lstrip("#"), int(limite))))
             else:
                 ventas = filas(con.execute("SELECT * FROM ventas ORDER BY id DESC LIMIT ?", (int(limite),)))
             for v in ventas:
@@ -580,6 +617,10 @@ class Api:
                    FROM venta_items i JOIN ventas v ON v.id=i.venta_id
                    WHERE v.anulada=0 AND v.fecha >= ? AND v.fecha < ?
                    GROUP BY i.producto_id ORDER BY total DESC LIMIT 5""", (desde, hasta)))
+            por_metodo = filas(con.execute(
+                """SELECT COALESCE(NULLIF(metodo_pago,''),'Efectivo') AS metodo, COUNT(*) AS ventas, SUM(total) AS total
+                   FROM ventas WHERE anulada=0 AND fecha >= ? AND fecha < ?
+                   GROUP BY metodo ORDER BY total DESC""", (desde, hasta)))
         # serie completa (con ceros) para el gráfico
         if gran == "hora":
             claves = [f"{h:02d}" for h in range(24)]
@@ -598,7 +639,7 @@ class Api:
         tot["ganancia"] = round(tot["total"] - tot["costo"], 2)
         tot["ticket"] = round(tot["total"] / tot["ventas"], 2) if tot["ventas"] else 0
         return {"periodo": periodo, "etiqueta": etiqueta, "desde": desde, "hasta": hasta,
-                "totales": tot, "serie": serie, "top": top}
+                "totales": tot, "serie": serie, "top": top, "por_metodo": por_metodo}
 
     def tablero(self):
         hoy = dt.date.today().isoformat()
@@ -644,6 +685,7 @@ class Api:
         nombre = {"dia": "Diario", "mes": "Mensual", "trimestre": "Trimestral", "anio": "Anual"}[periodo]
         archivo = VAULT_REPORTES / f"{r['desde']} {nombre}.md"
         top = "\n".join(f"| {p['nombre']} | {p['unidades']} | {p['total']:,.2f} |" for p in r["top"]) or "| — | — | — |"
+        metodos = "\n".join(f"| {m['metodo']} | {m['ventas']} | ${m['total']:,.2f} |" for m in r["por_metodo"]) or "| — | — | — |"
         archivo.write_text(f"""---
 tipo: reporte-ventas
 periodo: {periodo}
@@ -669,6 +711,11 @@ generado: {ahora()}
 | Producto | Unidades | Total |
 |---|---|---|
 {top}
+
+## Por método de pago
+| Método | Ventas | Total |
+|---|---|---|
+{metodos}
 
 Volver a [[Inicio]]
 """, encoding="utf-8")

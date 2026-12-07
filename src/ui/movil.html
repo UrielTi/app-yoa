@@ -4,13 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#257de0">
-<title>Inventario · Fotos</title>
+<title>Inventario · Celular</title>
 <style>
-  :root { color-scheme: light dark; --f:#f6f6f4; --s:#fff; --b:#e6e6e2; --t:#191919; --t2:#666; --a:#257de0; --ok:#008a17; --mal:#c8372d; }
-  @media (prefers-color-scheme: dark) { :root { --f:#121212; --s:#191919; --b:#2c2c2c; --t:#efefef; --t2:#9c9c9c; --a:#338ced; --ok:#0aac23; --mal:#ef6a5f; } }
+  :root { color-scheme: light dark; --f:#f6f6f4; --s:#fff; --b:#e6e6e2; --t:#191919; --t2:#666; --a:#257de0; --ok:#008a17; --av:#b26a00; --mal:#c8372d; }
+  @media (prefers-color-scheme: dark) { :root { --f:#121212; --s:#191919; --b:#2c2c2c; --t:#efefef; --t2:#9c9c9c; --a:#338ced; --ok:#0aac23; --av:#e9a23b; --mal:#ef6a5f; } }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--f); color:var(--t); font:16px/1.4 system-ui,sans-serif; padding:16px 16px 90px; }
-  h1 { font-size:20px; margin:4px 0 14px; }
+  body { margin:0; background:var(--f); color:var(--t); font:16px/1.4 system-ui,sans-serif; padding:0 16px 90px; }
   input[type=search], input[type=text] { width:100%; padding:12px 14px; font:inherit; color:inherit; background:var(--s); border:1px solid var(--b); border-radius:10px; }
   button { font:inherit; border:0; border-radius:10px; padding:12px 16px; background:var(--a); color:#fff; font-weight:600; }
   button.sec { background:var(--s); color:var(--t); border:1px solid var(--b); }
@@ -20,32 +19,72 @@
   li .n { flex:1; min-width:0; } li .n b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   li .n span { color:var(--t2); font-size:13px; }
   .hecho { color:var(--ok); font-weight:700; }
-  #toma { display:none; }
+
+  /* pestañas */
+  .tabs { position:sticky; top:0; z-index:5; display:flex; gap:6px; padding:12px 0; background:var(--f); }
+  .tabs button { flex:1; background:var(--s); color:var(--t2); border:1px solid var(--b); position:relative; }
+  .tabs button.activo { background:var(--a); color:#fff; border-color:transparent; }
+  .badge { position:absolute; top:-6px; right:-4px; min-width:22px; height:22px; padding:0 6px; border-radius:11px; background:var(--mal); color:#fff; font-size:12px; line-height:22px; }
+  .badge:empty { display:none; }
+
+  /* ventas */
+  .venta { display:block; }
+  .venta .cab { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+  .venta .cab b { font-size:18px; }
+  .venta .det { font-size:14px; margin:4px 0 8px; }
+  .venta .pie { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .chip { display:inline-block; padding:2px 10px; border-radius:99px; border:1px solid var(--b); font-size:13px; }
+  .venta.pendiente { border-color:var(--av); }
+  .venta.nueva { animation: brillo 1.6s ease-out; }
+  @keyframes brillo { from { box-shadow:0 0 0 3px var(--a); } to { box-shadow:0 0 0 0 transparent; } }
+  .venta.anulada { opacity:.5; }
+  .venta .comp-mini { width:44px; height:44px; border-radius:6px; object-fit:cover; }
+  .venta button { padding:8px 12px; font-size:14px; margin-left:auto; }
+  .estado-ok { color:var(--ok); font-weight:600; font-size:14px; }
+  .estado-falta { color:var(--av); font-weight:600; font-size:14px; }
+  .meta { color:var(--t2); font-size:13px; }
+
+  #toma { display:none; padding-top:12px; }
   #toma.ver { display:block; }
   #toma .prev { width:100%; max-height:55vh; object-fit:contain; border-radius:12px; background:#000; margin:10px 0; }
-  .barra { display:flex; gap:10px; } .barra > * { flex:1; }
-  #msg { position:fixed; left:16px; right:16px; bottom:20px; padding:14px; border-radius:12px; background:var(--t); color:var(--f); text-align:center; opacity:0; transition:.25s; pointer-events:none; }
+  .barra { display:flex; gap:10px; margin-top:10px; } .barra > * { flex:1; }
+  #msg { position:fixed; left:16px; right:16px; bottom:20px; padding:14px; border-radius:12px; background:var(--t); color:var(--f); text-align:center; opacity:0; transition:.25s; pointer-events:none; z-index:10; }
   #msg.ver { opacity:1; } #msg.mal { background:var(--mal); color:#fff; }
-  .vacio { color:var(--t2); text-align:center; padding:20px; }
+  .vacio { color:var(--t2); text-align:center; padding:20px; display:block; }
 </style>
 </head>
 <body>
-<h1>📷 Fotos de productos</h1>
+<nav class="tabs" id="tabs">
+  <button data-tab="productos" class="activo">📷 Productos</button>
+  <button data-tab="ventas">🧾 Ventas <span class="badge" id="badge"></span></button>
+</nav>
 
-<div id="lista-vista">
+<!-- PRODUCTOS: foto del producto -->
+<section id="tab-productos">
   <input type="search" id="q" placeholder="Buscar: vidrio a12, estuche g22…" autocomplete="off">
   <ul id="lista"></ul>
   <button class="sec" id="nuevo" style="width:100%">+ Producto nuevo con foto</button>
-</div>
+</section>
 
+<!-- VENTAS: comprobantes de transferencia -->
+<section id="tab-ventas" hidden>
+  <p class="meta">Las ventas registradas en la PC aparecen aquí solas. Toca una para tomarle foto al comprobante.</p>
+  <ul id="ventas"></ul>
+</section>
+
+<!-- Captura de foto (producto o comprobante) -->
 <div id="toma">
-  <p><b id="toma-nombre"></b></p>
+  <p><b id="toma-nombre"></b><br><span class="meta" id="toma-sub"></span></p>
   <input type="text" id="nuevo-nombre" placeholder="Nombre del producto nuevo" hidden>
   <input type="file" id="archivo" accept="image/*" capture="environment" hidden>
+  <input type="file" id="galeria" accept="image/*" hidden>
   <img class="prev" id="prev" alt="" hidden>
   <div class="barra">
-    <button class="sec" id="cancelar">Cancelar</button>
     <button id="camara">Tomar foto</button>
+    <button class="sec" id="btn-galeria">Elegir de galería</button>
+  </div>
+  <div class="barra">
+    <button class="sec" id="cancelar">Cancelar</button>
     <button id="enviar" hidden>Enviar a la PC</button>
   </div>
 </div>
@@ -54,18 +93,40 @@
 <script>
 "use strict";
 const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
 const token = new URLSearchParams(location.search).get("t") || sessionStorage.getItem("t") || "";
 sessionStorage.setItem("t", token);
 const H = { "X-Token": token };
-let elegido = null;   // {id,nombre} o {nuevo:true}
-let blob = null;
+const dinero = (n) => "$" + Number(n || 0).toLocaleString("es-CO", { maximumFractionDigits: 0 });
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const hora = (iso) => {
+  const d = new Date(iso), hoy = new Date();
+  const h = d.toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" });
+  return d.toDateString() === hoy.toDateString() ? `hoy ${h}` : `${d.toLocaleDateString("es-CO", { day: "numeric", month: "short" })} ${h}`;
+};
+const pendiente = (v) => !v.anulada && !v.comprobante && v.metodo !== "Efectivo";
+
+let tab = "productos";
+let elegido = null;   // {modo:"producto"|"nuevo"|"comprobante", id, nombre}
+let blob = null;
+let ventas = [];
+let versionVentas = null;
+let vistas = new Set();   // ids ya mostrados, para resaltar las ventas nuevas
 
 function aviso(t, mal) {
   const m = $("#msg"); m.textContent = t; m.className = "ver" + (mal ? " mal" : "");
   clearTimeout(aviso.t); aviso.t = setTimeout(() => (m.className = ""), 2600);
 }
 
+function irTab(t) {
+  tab = t;
+  $$("#tabs button").forEach((b) => b.classList.toggle("activo", b.dataset.tab === t));
+  $("#tab-productos").hidden = t !== "productos";
+  $("#tab-ventas").hidden = t !== "ventas";
+  if (t === "ventas") cargarVentas(); else cargar();
+}
+
+// ---------------------------------------------------------------- productos
 async function cargar() {
   const r = await fetch("/api/productos?q=" + encodeURIComponent($("#q").value), { headers: H });
   if (r.status === 401) { $("#lista").innerHTML = '<li class="vacio">Enlace caducado. Escanea de nuevo el QR de la PC.</li>'; return; }
@@ -78,56 +139,123 @@ async function cargar() {
     </li>`).join("") : '<li class="vacio">Sin resultados</li>';
 }
 
+// ---------------------------------------------------------------- ventas
+async function cargarVentas() {
+  try {
+    const r = await fetch("/api/ventas", { headers: H });
+    if (r.status === 401) { $("#ventas").innerHTML = '<li class="vacio">Enlace caducado. Escanea de nuevo el QR de la PC.</li>'; return; }
+    const d = await r.json();
+    versionVentas = d.version;
+    const nuevas = vistas.size ? d.ventas.filter((v) => !vistas.has(v.id)) : [];
+    ventas = d.ventas;
+    ventas.forEach((v) => vistas.add(v.id));
+    pintarVentas(new Set(nuevas.map((v) => v.id)));
+    if (nuevas.length) {
+      aviso(`🧾 Nueva venta #${nuevas[0].id} · ${dinero(nuevas[0].total)} · ${nuevas[0].metodo}`);
+      navigator.vibrate?.(150);
+    }
+  } catch { /* sin conexión: se reintenta en el siguiente ciclo */ }
+}
+
+function pintarVentas(nuevas = new Set()) {
+  const n = ventas.filter(pendiente).length;
+  $("#badge").textContent = n || "";
+  $("#ventas").innerHTML = ventas.length ? ventas.map((v) => `
+    <li class="venta ${pendiente(v) ? "pendiente" : ""} ${v.anulada ? "anulada" : ""} ${nuevas.has(v.id) ? "nueva" : ""}" data-vid="${v.id}">
+      <div class="cab"><b>${dinero(v.total)}</b><span class="meta">#${v.id} · ${hora(v.fecha)}</span></div>
+      <div class="det">${v.items.map(esc).join("<br>")}</div>
+      <div class="pie">
+        <span class="chip">${esc(v.metodo)}</span>
+        ${v.anulada ? '<span class="meta">Anulada</span>'
+          : v.comprobante ? `<img class="comp-mini" src="/fotos/${v.comprobante}?t=${token}" alt=""><span class="estado-ok">✓ Comprobante</span><button class="sec" data-comp="${v.id}">Cambiar</button>`
+          : v.metodo === "Efectivo" ? `<button class="sec" data-comp="${v.id}">📷 Foto</button>`
+          : `<span class="estado-falta">Falta comprobante</span><button data-comp="${v.id}">📷 Tomar foto</button>`}
+      </div>
+    </li>`).join("") : '<li class="vacio">Aún no hay ventas.</li>';
+}
+
+// Se consulta cada 3 s si la PC registró o anuló ventas.
+setInterval(async () => {
+  if (document.hidden) return;
+  try {
+    const d = await (await fetch("/api/version-ventas", { headers: H })).json();
+    if (d.version !== versionVentas) cargarVentas();
+  } catch { /* PC apagada o fuera del Wi-Fi */ }
+}, 3000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) cargarVentas(); });
+
+// ---------------------------------------------------------------- captura de foto
 function abrirToma(sel) {
   elegido = sel; blob = null;
-  $("#lista-vista").hidden = true; $("#toma").classList.add("ver");
-  $("#toma-nombre").textContent = sel.nuevo ? "Producto nuevo" : sel.nombre;
-  $("#nuevo-nombre").hidden = !sel.nuevo; $("#nuevo-nombre").value = "";
+  $("#tabs").hidden = true; $("#tab-productos").hidden = true; $("#tab-ventas").hidden = true;
+  $("#toma").classList.add("ver");
+  $("#toma-nombre").textContent = sel.modo === "nuevo" ? "Producto nuevo" : sel.nombre;
+  $("#toma-sub").textContent = sel.modo === "comprobante" ? "Foto de la captura de la transferencia" : "Foto del producto";
+  $("#nuevo-nombre").hidden = sel.modo !== "nuevo"; $("#nuevo-nombre").value = "";
   $("#prev").hidden = true; $("#enviar").hidden = true; $("#camara").textContent = "Tomar foto";
 }
-function cerrarToma() { $("#toma").classList.remove("ver"); $("#lista-vista").hidden = false; cargar(); }
+function cerrarToma() {
+  $("#toma").classList.remove("ver"); $("#tabs").hidden = false;
+  irTab(tab);
+}
 
-// Reduce la foto en el celular (máx. 1280 px, JPEG) para que viaje rápido por Wi-Fi.
-async function reducir(file) {
+// Reduce la foto en el celular para que viaje rápido por Wi-Fi.
+// Los comprobantes se guardan más grandes para que el texto se lea bien.
+async function reducir(file, maximo) {
   const bmp = await createImageBitmap(file);
-  const k = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+  const k = Math.min(1, maximo / Math.max(bmp.width, bmp.height));
   const c = document.createElement("canvas");
   c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
   c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
-  return new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.82));
+  return new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.85));
 }
 
-$("#q").addEventListener("input", () => { clearTimeout(cargar.t); cargar.t = setTimeout(cargar, 200); });
-$("#lista").addEventListener("click", (e) => { const li = e.target.closest("li[data-id]"); if (li) abrirToma({ id: +li.dataset.id, nombre: li.dataset.n }); });
-$("#nuevo").onclick = () => abrirToma({ nuevo: true });
-$("#cancelar").onclick = cerrarToma;
-$("#camara").onclick = () => $("#archivo").click();
-$("#archivo").onchange = async (e) => {
+async function alElegirFoto(e) {
   const f = e.target.files[0]; e.target.value = "";
   if (!f) return;
-  try { blob = await reducir(f); } catch { return aviso("No se pudo leer la foto", true); }
+  try { blob = await reducir(f, elegido.modo === "comprobante" ? 1800 : 1280); } catch { return aviso("No se pudo leer la foto", true); }
   $("#prev").src = URL.createObjectURL(blob); $("#prev").hidden = false;
   $("#enviar").hidden = false; $("#camara").textContent = "Repetir";
-};
+}
+
+$$("#tabs button").forEach((b) => b.addEventListener("click", () => irTab(b.dataset.tab)));
+$("#q").addEventListener("input", () => { clearTimeout(cargar.t); cargar.t = setTimeout(cargar, 200); });
+$("#lista").addEventListener("click", (e) => { const li = e.target.closest("li[data-id]"); if (li) abrirToma({ modo: "producto", id: +li.dataset.id, nombre: li.dataset.n }); });
+$("#ventas").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-comp]") || e.target.closest("li.venta.pendiente");
+  if (!b) return;
+  const v = ventas.find((x) => x.id === +(b.dataset.comp || b.dataset.vid));
+  if (v && !v.anulada) abrirToma({ modo: "comprobante", id: v.id, nombre: `Venta #${v.id} · ${dinero(v.total)} · ${v.metodo}` });
+});
+$("#nuevo").onclick = () => abrirToma({ modo: "nuevo" });
+$("#cancelar").onclick = cerrarToma;
+$("#camara").onclick = () => $("#archivo").click();
+$("#btn-galeria").onclick = () => $("#galeria").click();
+$("#archivo").onchange = alElegirFoto;
+$("#galeria").onchange = alElegirFoto;
 $("#enviar").onclick = async () => {
   if (!blob) return;
   $("#enviar").disabled = true;
   try {
     let id = elegido.id;
-    if (elegido.nuevo) {
+    if (elegido.modo === "nuevo") {
       const nombre = $("#nuevo-nombre").value.trim();
       if (!nombre) { $("#nuevo-nombre").focus(); return aviso("Escribe el nombre del producto", true); }
       const r = await (await fetch("/api/producto", { method: "POST", headers: { ...H, "Content-Type": "application/json" }, body: JSON.stringify({ nombre }) })).json();
       if (!r.ok) return aviso(r.error, true);
-      id = r.id; elegido = { id, nombre };   // si falla la foto, reintentar no duplica el producto
+      id = r.id; elegido = { modo: "producto", id, nombre };   // si falla la foto, reintentar no duplica el producto
     }
-    const r = await (await fetch("/api/foto?id=" + id, { method: "POST", headers: { ...H, "Content-Type": "image/jpeg" }, body: blob })).json();
+    const ruta = elegido.modo === "comprobante" ? "/api/comprobante?id=" : "/api/foto?id=";
+    const r = await (await fetch(ruta + id, { method: "POST", headers: { ...H, "Content-Type": "image/jpeg" }, body: blob })).json();
     if (!r.ok) return aviso(r.error, true);
-    aviso("✓ Foto enviada a la PC"); cerrarToma();
+    aviso(elegido.modo === "comprobante" ? "✓ Comprobante enviado a la PC" : "✓ Foto enviada a la PC");
+    cerrarToma();
   } catch { aviso("Sin conexión con la PC. ¿Mismo Wi-Fi?", true); }
   finally { $("#enviar").disabled = false; }
 };
+
 cargar();
+cargarVentas();
 </script>
 </body>
 </html>

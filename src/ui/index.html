@@ -64,21 +64,32 @@
     <header><h1>Ventas</h1></header>
     <div class="grid2 ventas">
       <div class="panel">
-        <h2>Nueva venta</h2>
-        <input class="buscar" id="buscar-venta" placeholder="Buscar producto para agregar…" autocomplete="off">
+        <h2>Nueva venta <span class="sub-h2">· agrega varios productos para un pack</span></h2>
+        <input class="buscar" id="buscar-venta" placeholder="Buscar producto para agregar…  (puedes agregar varios)" autocomplete="off">
         <ul class="sugerencias" id="sugerencias"></ul>
         <table class="carrito">
           <thead><tr><th>Producto</th><th class="n">Cant.</th><th class="n">Precio</th><th class="n">Subtotal</th><th></th></tr></thead>
           <tbody id="carrito"></tbody>
         </table>
         <p class="vacio" id="carrito-vacio">Busca un producto y presiona Enter para agregarlo.</p>
-        <input id="nota-venta" placeholder="Nota (opcional): cliente, método de pago…">
+        <div class="campo-pago">
+          <label>Método de pago *</label>
+          <div class="metodos" id="metodos">
+            <button type="button" data-m="Efectivo">💵 Efectivo</button>
+            <button type="button" data-m="Nequi">Nequi</button>
+            <button type="button" data-m="Nu">Nu</button>
+            <button type="button" data-m="Bancolombia">Bancolombia</button>
+            <button type="button" data-m="otra">Otra…</button>
+          </div>
+          <input id="metodo-otro" list="lista-metodos" placeholder="¿Cuál? Ej.: Daviplata, tarjeta…" hidden autocomplete="off">
+        </div>
+        <input id="nota-venta" placeholder="Nota (opcional): cliente, teléfono…">
         <div class="total-fila"><span>Total</span><strong id="total-venta">$0</strong></div>
         <button class="primario ancho" id="cobrar">Registrar venta</button>
       </div>
       <div class="panel">
         <h2>Historial</h2>
-        <input class="buscar" id="buscar-hist" placeholder="Buscar por producto, nota, fecha (2026-12) o #id…">
+        <input class="buscar" id="buscar-hist" placeholder="Buscar por producto, método (nequi), nota, fecha (2026-12) o #id…">
         <ul class="lista historial" id="historial"></ul>
       </div>
     </div>
@@ -100,8 +111,13 @@
     <h2 class="etiqueta-periodo" id="etiqueta-periodo"></h2>
     <div class="tarjetas" id="rep-kpis"></div>
     <div class="panel"><h2>Ventas en el periodo</h2><div id="grafico" class="viz-root"></div></div>
-    <div class="panel"><h2>Productos más vendidos</h2>
-      <table><thead><tr><th>Producto</th><th class="n">Unidades</th><th class="n">Total</th></tr></thead><tbody id="top"></tbody></table>
+    <div class="grid2">
+      <div class="panel"><h2>Productos más vendidos</h2>
+        <table><thead><tr><th>Producto</th><th class="n">Unidades</th><th class="n">Total</th></tr></thead><tbody id="top"></tbody></table>
+      </div>
+      <div class="panel"><h2>Por método de pago</h2>
+        <table><thead><tr><th>Método</th><th class="n">Ventas</th><th class="n">Total</th></tr></thead><tbody id="por-metodo"></tbody></table>
+      </div>
     </div>
   </section>
 </main>
@@ -134,6 +150,12 @@
 <datalist id="lista-refs"></datalist>
 <datalist id="lista-tipos"></datalist>
 <datalist id="lista-cats"></datalist>
+<datalist id="lista-metodos"></datalist>
+<dialog id="modal-comprobante">
+  <h2 id="comp-titulo">Comprobante</h2>
+  <img id="comp-img" alt="Comprobante de pago">
+  <div class="acciones"><button class="primario" id="comp-cerrar">Cerrar</button></div>
+</dialog>
 
 <script src="app.js"></script>
 </body>

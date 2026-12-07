@@ -70,6 +70,15 @@ def iniciar(api, fotos_dir: Path, pagina_movil: Path, token: str, puerto_pref: i
             if u.path == "/api/productos":
                 prods = api.listar_productos((q.get("q") or [""])[0])
                 return self._json(200, [{k: p[k] for k in ("id", "nombre", "tipo", "refs", "ubicacion", "codigo", "stock", "foto")} for p in prods])
+            if u.path == "/api/ventas":
+                # ventas recientes registradas en la PC, para adjuntar el comprobante desde el celular
+                ventas = api.listar_ventas("", 40)
+                return self._json(200, {"version": api.cambios_ventas, "ventas": [
+                    {"id": v["id"], "fecha": v["fecha"], "total": v["total"], "metodo": v.get("metodo_pago") or "Efectivo",
+                     "nota": v["nota"], "anulada": v["anulada"], "comprobante": v.get("comprobante"),
+                     "items": [f'{i["cantidad"]}× {i["nombre"]}' for i in v["items"]]} for v in ventas]})
+            if u.path == "/api/version-ventas":
+                return self._json(200, {"version": api.cambios_ventas})
             if u.path.startswith("/fotos/"):
                 nombre = u.path[len("/fotos/"):]
                 ruta = fotos_dir / nombre
@@ -100,6 +109,9 @@ def iniciar(api, fotos_dir: Path, pagina_movil: Path, token: str, puerto_pref: i
                 if u.path == "/api/foto":
                     pid = int((q.get("id") or ["0"])[0])
                     return self._json(200, api.guardar_foto(pid, cuerpo))
+                if u.path == "/api/comprobante":
+                    vid = int((q.get("id") or ["0"])[0])
+                    return self._json(200, api.guardar_comprobante(vid, cuerpo))
             except (ValueError, KeyError):
                 return self._json(400, {"ok": False, "error": "Solicitud inválida"})
             self._json(404, {"ok": False, "error": "No encontrado"})

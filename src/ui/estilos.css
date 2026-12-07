@@ -223,6 +223,21 @@ input:disabled { opacity: .7; }
 .ubic.grande small { display: block; font-size: 11px; font-weight: 500; color: var(--texto-2); }
 input.mayus { text-transform: uppercase; }
 .ayuda { margin: -6px 0 12px; }
+
+/* método de pago y comprobantes */
+.sub-h2 { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.campo-pago { margin: 14px 0 0; }
+.campo-pago label { display: block; font-size: 12px; color: var(--texto-2); margin-bottom: 6px; }
+.metodos { display: flex; flex-wrap: wrap; gap: 6px; }
+.metodos button { flex: 1; min-width: 92px; padding: 9px 10px; }
+.metodos button.activo { background: var(--acento); color: var(--acento-texto); border-color: transparent; font-weight: 600; }
+.metodos.falta button { border-color: var(--peligro); }
+#metodo-otro { margin-top: 8px; }
+.chip-metodo { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; border: 1px solid var(--borde); color: var(--texto); }
+.falta-comp { color: var(--aviso); font-size: 12px; }
+button.ver-comp { padding: 1px 8px; font-size: 12px; border-radius: 99px; }
+#modal-comprobante { width: auto; max-width: 92vw; }
+#comp-img { display: block; max-width: 80vw; max-height: 72vh; border-radius: 8px; margin: 6px auto 4px; }
 .grupo-inv .vacio { padding: 14px; }
 .disp { display: inline-block; padding: 2px 10px; border-radius: 99px; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .disp.si { color: var(--ok); border: 1px solid var(--ok); }
