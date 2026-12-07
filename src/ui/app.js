@@ -55,17 +55,67 @@ async function refrescar() {
 async function pintarInicio() {
   const t = await api.tablero();
   $("#hoy").textContent = new Date().toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  const k = (titulo, d) => `<div class="tarjeta"><div class="t">${titulo}</div><div class="v">${dinero(d.total)}</div><div class="d">${d.ventas} ventas · ganancia ${dinero(d.ganancia)}</div></div>`;
+  const k = (titulo, v, d) => `<div class="tarjeta"><div class="t">${titulo}</div><div class="v">${v}</div><div class="d">${d}</div></div>`;
   $("#kpis").innerHTML =
-    k("Hoy", t.dia) + k("Este mes", t.mes) + k("Este trimestre", t.trimestre) + k("Este año", t.anio) +
-    `<div class="tarjeta"><div class="t">Inventario</div><div class="v">${dinero(t.valor_inventario)}</div><div class="d">${t.productos} productos (a costo)</div></div>`;
+    k("Ventas de hoy", dinero(t.dia.total), `${t.dia.ventas} ventas · ${t.dia.unidades} unidades`) +
+    k("Ganancia de hoy", dinero(t.dia.ganancia), t.dia.total ? `margen ${Math.round((t.dia.ganancia / t.dia.total) * 100)}%` : "—") +
+    k("Invertido en inventario", dinero(t.invertido), `${t.unidades} unidades · valdría ${dinero(t.a_precio)} vendido`);
+  $("#recordatorios").innerHTML = t.recordatorios.length
+    ? t.recordatorios.map((r) => `<li><span>${esc(r.texto)}${r.nota ? `<br><span class="meta">${esc(r.nota)}</span>` : ""}</span>
+        <span class="acc"><button class="link" data-rec-reg="${r.id}" title="Ya llegó: registrarlo en el inventario">Registrar</button><button class="link peligro" data-rec-x="${r.id}" title="Descartar">✕</button></span></li>`).join("")
+    : `<li class="meta">Nada pendiente</li>`;
+  estado.recordatorios = t.recordatorios;
   $("#bajo-stock").innerHTML = t.bajo_stock.length
     ? t.bajo_stock.map((p) => `<li><span>${esc(p.nombre)}</span><span class="stock-bajo">${p.stock} / mín ${p.stock_min}</span></li>`).join("")
     : `<li class="meta">Todo en orden ✓</li>`;
-  const ult = (await api.listar_ventas("", 6)).filter((v) => !v.anulada);
+  const hoy = hoyISO();
+  const ult = (await api.listar_ventas("", 50)).filter((v) => !v.anulada && v.fecha.startsWith(hoy));
   $("#ultimas-ventas").innerHTML = ult.length
-    ? ult.map((v) => `<li><span>${esc(v.items.map((i) => i.nombre).join(", "))}<br><span class="meta">${fechaCorta(v.fecha)}</span></span><strong>${dinero(v.total)}</strong></li>`).join("")
-    : `<li class="meta">Aún no hay ventas</li>`;
+    ? ult.slice(0, 8).map((v) => `<li><span>${esc(v.items.map((i) => i.nombre).join(", "))}<br><span class="meta">${fechaCorta(v.fecha)}</span></span><strong>${dinero(v.total)}</strong></li>`).join("")
+    : `<li class="meta">Aún no hay ventas hoy</li>`;
+  await buscarEnInicio();
+}
+
+/* Consulta rápida de disponibilidad: muestra precio, stock y foto; desde aquí se vende,
+ * se registra el producto si no existe o se deja un recordatorio para conseguirlo. */
+async function buscarEnInicio() {
+  const q = $("#buscar-inicio").value.trim();
+  const caja = $("#resultados-inicio");
+  $("#ini-registrar").classList.remove("resaltar");
+  $("#ini-recordar").classList.remove("resaltar");
+  if (!q) { caja.innerHTML = ""; estado.resInicio = []; return; }
+  const ps = (estado.resInicio = (await api.listar_productos(q)).slice(0, 6));
+  if (!ps.length) {
+    const recs = await api.listar_recordatorios(q);
+    $("#ini-registrar").classList.add("resaltar");
+    $("#ini-recordar").classList.add("resaltar");
+    caja.innerHTML = `<div class="no-hay"><span><b>«${esc(q)}»</b> no está en el inventario.
+      ${recs.length ? `<br>Ya tienes un recordatorio: ${recs.map((r) => esc(r.texto)).join(", ")}` : ""}</span>
+      <button class="primario" data-ini="registrar">＋ Registrar producto</button>
+      <button data-ini="recordar">🔔 Recordar conseguirlo</button></div>`;
+    return;
+  }
+  const disp = (p) => p.stock <= 0 ? `<span class="disp no">Agotado</span>`
+    : p.stock <= p.stock_min ? `<span class="disp poco">Quedan ${p.stock}</span>`
+    : `<span class="disp si">${p.stock} disponibles</span>`;
+  caja.innerHTML = ps.map((p, i) => `
+    <div class="resultado">
+      ${p.foto && estado.movil?.ok ? `<img class="thumb" src="${estado.movil.base}/fotos/${p.foto}?t=${estado.movil.token}" alt="">` : '<div class="thumb vacia"></div>'}
+      <div class="info"><b>${esc(p.nombre)}</b><br>
+        <span class="meta">${esc(p.codigo || "sin referencia")}${p.categoria ? " · " + esc(p.categoria) : ""}</span></div>
+      ${disp(p)}
+      <span class="precio">${dinero(p.precio)}</span>
+      <button class="primario" data-vender="${i}" ${p.stock <= 0 ? "disabled" : ""}>Vender</button>
+      <button class="link" data-ini-stock="${i}" title="Registrar entrada de mercancía">+ Stock</button>
+    </div>`).join("");
+}
+
+function formRecordatorio(texto = "") {
+  modal("Recordatorio: producto por conseguir",
+    campo("texto", "Producto / referencia *", texto, "text", "required") +
+    campo("nota", "Nota", "", "text", 'placeholder="Quién lo pidió, teléfono, proveedor…"'),
+    (d) => { const r = api.crear_recordatorio(d.texto, d.nota); r.then((x) => x.ok && aviso("Recordatorio guardado")); return r; },
+    "Guardar recordatorio");
 }
 
 // ------------------------------------------------------------------ INVENTARIO
@@ -114,7 +164,7 @@ function modal(titulo, camposHTML, onOk, textoOk = "Guardar") {
 const campo = (name, label, v = "", tipo = "text", extra = "") =>
   `<div class="campo"><label>${label}</label><input name="${name}" type="${tipo}" value="${esc(v)}" ${extra}></div>`;
 
-function formProducto(p = {}) {
+function formProducto(p = {}, alGuardar) {
   const nuevo = !p.id;
   modal(nuevo ? "Nuevo producto" : "Editar producto",
     campo("nombre", "Nombre *", p.nombre, "text", "required") +
@@ -122,7 +172,11 @@ function formProducto(p = {}) {
     `<datalist id="cats">${[...new Set(estado.productos.map((x) => x.categoria).filter(Boolean))].map((c) => `<option value="${esc(c)}">`).join("")}</datalist>` +
     `<div class="campos2">${campo("costo", "Costo unitario", p.costo ?? "", "number", 'step="any" min="0"')}${campo("precio", "Precio de venta", p.precio ?? "", "number", 'step="any" min="0"')}</div>` +
     `<div class="campos2">${nuevo ? campo("stock", "Stock inicial", 0, "number", 'step="1" min="0"') : ""}${campo("stock_min", "Alerta de stock mínimo", p.stock_min ?? 0, "number", 'step="1" min="0"')}</div>`,
-    (d) => { const r = api.guardar_producto({ ...d, id: p.id }); r.then((x) => x.ok && aviso(nuevo ? "Producto creado" : "Producto actualizado")); return r; });
+    (d) => {
+      const r = api.guardar_producto({ ...d, id: p.id });
+      r.then((x) => { if (x.ok) { aviso(nuevo ? "Producto creado" : "Producto actualizado"); alGuardar?.(x); } });
+      return r;
+    });
 }
 
 function formEntrada(p) {
@@ -194,6 +248,12 @@ async function pintarVentas() {
       <div>${v.items.map((i) => `${i.cantidad}× ${esc(i.nombre)}`).join(" · ")}</div>
       ${v.nota ? `<div class="meta">${esc(v.nota)}</div>` : ""}
     </li>`).join("") : `<li class="meta">${estado.qHist ? "Sin resultados" : "Aún no hay ventas"}</li>`;
+}
+
+function venderDesdeInicio(p) {
+  $("#buscar-inicio").value = "";
+  irA("ventas");
+  agregarAlCarrito(p);
 }
 
 async function cobrar() {
@@ -280,6 +340,35 @@ function enlazar() {
     localStorage.setItem("tema", t);
   };
 
+  // inicio: consulta de disponibilidad
+  const bi = $("#buscar-inicio");
+  bi.addEventListener("input", debounce(buscarEnInicio, 150));
+  bi.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { bi.value = ""; buscarEnInicio(); }
+    if (e.key === "Enter" && estado.resInicio?.length === 1 && estado.resInicio[0].stock > 0) venderDesdeInicio(estado.resInicio[0]);
+  });
+  const registrarDesdeInicio = () => formProducto({ nombre: bi.value.trim() });
+  const recordarDesdeInicio = () => formRecordatorio(bi.value.trim());
+  $("#ini-registrar").onclick = registrarDesdeInicio;
+  $("#ini-recordar").onclick = recordarDesdeInicio;
+  $("#resultados-inicio").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.ini === "registrar") registrarDesdeInicio();
+    if (b.dataset.ini === "recordar") recordarDesdeInicio();
+    if (b.dataset.vender) venderDesdeInicio(estado.resInicio[+b.dataset.vender]);
+    if (b.dataset.iniStock) formEntrada(estado.resInicio[+b.dataset.iniStock]);
+  });
+  $("#recordatorios").addEventListener("click", async (e) => {
+    const reg = e.target.closest("[data-rec-reg]"), x = e.target.closest("[data-rec-x]");
+    if (reg) {
+      const r = estado.recordatorios.find((r) => r.id === +reg.dataset.recReg);
+      // al guardar el producto, el recordatorio se da por resuelto
+      formProducto({ nombre: r.texto }, () => api.resolver_recordatorio(r.id).then(refrescar));
+    }
+    if (x && confirm("¿Descartar este recordatorio?")) { await api.resolver_recordatorio(+x.dataset.recX); refrescar(); }
+  });
+
   // inventario
   $("#buscar-prod").addEventListener("input", debounce((e) => { estado.qProd = e.target.value; pintarInventario(); }));
   $("#nuevo-prod").onclick = () => formProducto();
@@ -353,8 +442,8 @@ function enlazar() {
   addEventListener("keydown", (e) => {
     if (e.ctrlKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
-      const id = { ventas: "#buscar-hist", inventario: "#buscar-prod" }[estado.vista];
-      if (id) $(id).focus(); else irA("inventario");
+      const id = { inicio: "#buscar-inicio", ventas: "#buscar-hist", inventario: "#buscar-prod" }[estado.vista];
+      if (id) $(id).focus(); else irA("inicio");
     }
     if (e.altKey && "1234".includes(e.key)) irA(["inicio", "inventario", "ventas", "reportes"][+e.key - 1]);
   });

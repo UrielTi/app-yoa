@@ -28,10 +28,19 @@
   <!-- INICIO -->
   <section id="v-inicio" class="vista activa">
     <header><h1>Inicio</h1><span class="sub" id="hoy"></span></header>
+
+    <div class="consulta">
+      <input class="buscar grande" id="buscar-inicio" placeholder="¿Hay disponible…? Busca por producto, referencia o categoría" autocomplete="off">
+      <button class="icono" id="ini-registrar" title="Registrar este producto en el inventario">＋</button>
+      <button class="icono" id="ini-recordar" title="Crear recordatorio para conseguir este producto">🔔</button>
+    </div>
+    <div id="resultados-inicio"></div>
+
     <div class="tarjetas" id="kpis"></div>
-    <div class="grid2">
+    <div class="grid3">
+      <div class="panel"><h2>Por conseguir</h2><ul class="lista" id="recordatorios"></ul></div>
       <div class="panel"><h2>Stock bajo</h2><ul class="lista" id="bajo-stock"></ul></div>
-      <div class="panel"><h2>Últimas ventas</h2><ul class="lista" id="ultimas-ventas"></ul></div>
+      <div class="panel"><h2>Ventas de hoy</h2><ul class="lista" id="ultimas-ventas"></ul></div>
     </div>
   </section>
 

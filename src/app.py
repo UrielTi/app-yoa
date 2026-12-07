@@ -93,6 +93,14 @@ CREATE TABLE IF NOT EXISTS venta_items (
 );
 CREATE INDEX IF NOT EXISTS ix_ventas_fecha ON ventas(fecha);
 CREATE INDEX IF NOT EXISTS ix_items_venta ON venta_items(venta_id);
+CREATE TABLE IF NOT EXISTS recordatorios (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    texto       TEXT NOT NULL,
+    nota        TEXT DEFAULT '',
+    creado      TEXT NOT NULL,
+    resuelto    INTEGER NOT NULL DEFAULT 0,
+    resuelto_en TEXT
+);
 """
 
 
@@ -410,14 +418,38 @@ class Api:
 
     def tablero(self):
         hoy = dt.date.today().isoformat()
-        res = {p: self.resumen(p, hoy)["totales"] for p in ("dia", "mes", "trimestre", "anio")}
+        res = {"dia": self.resumen("dia", hoy)["totales"]}
         with conectar() as con:
             res["bajo_stock"] = filas(con.execute(
                 "SELECT id, nombre, stock, stock_min FROM productos WHERE activo=1 AND stock <= stock_min ORDER BY stock"))
-            res["valor_inventario"] = con.execute(
-                "SELECT COALESCE(SUM(stock*costo),0) FROM productos WHERE activo=1").fetchone()[0]
-            res["productos"] = con.execute("SELECT COUNT(*) FROM productos WHERE activo=1").fetchone()[0]
+            inv = con.execute(
+                """SELECT COALESCE(SUM(stock*costo),0) AS invertido, COALESCE(SUM(stock*precio),0) AS a_precio,
+                          COALESCE(SUM(stock),0) AS unidades, COUNT(*) AS productos
+                   FROM productos WHERE activo=1""").fetchone()
+            res.update(dict(inv))
+        res["recordatorios"] = self.listar_recordatorios()
         return res
+
+    # ---------- recordatorios (productos que no hay y hay que conseguir)
+    def listar_recordatorios(self, q: str = ""):
+        with conectar() as con:
+            return filas(con.execute(
+                """SELECT * FROM recordatorios WHERE resuelto=0 AND (texto LIKE ? OR nota LIKE ?)
+                   ORDER BY id DESC""", (f"%{q or ''}%", f"%{q or ''}%")))
+
+    def crear_recordatorio(self, texto: str, nota: str = ""):
+        texto = (texto or "").strip()
+        if not texto:
+            return {"ok": False, "error": "Escribe qué producto hay que conseguir"}
+        with conectar() as con:
+            con.execute("INSERT INTO recordatorios (texto, nota, creado) VALUES (?,?,?)",
+                        (texto, (nota or "").strip(), ahora()))
+        return {"ok": True}
+
+    def resolver_recordatorio(self, rid: int):
+        with conectar() as con:
+            con.execute("UPDATE recordatorios SET resuelto=1, resuelto_en=? WHERE id=?", (ahora(), int(rid)))
+        return {"ok": True}
 
     def exportar_obsidian(self, periodo: str = "dia", ref: str | None = None):
         """Escribe el reporte como nota Markdown en la bóveda de Obsidian."""
