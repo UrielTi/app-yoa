@@ -13,7 +13,7 @@ const dinero = (n) => "$" + Number(n || 0).toLocaleString("es-CO", { maximumFrac
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fechaCorta = (iso) => new Date(iso).toLocaleString("es-CO", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 const hoyISO = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-const norm = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const norm = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 let api;
 
 // ------------------------------------------------------------------ estado
@@ -74,6 +74,11 @@ const fotoHTML = (p) => p.foto && estado.movil?.ok
 const dispHTML = (p) => p.stock <= 0 ? `<span class="disp no">Agotado</span>`
   : p.stock <= p.stock_min ? `<span class="disp poco">Quedan ${p.stock}</span>`
   : `<span class="disp si">${p.stock} disponibles</span>`;
+
+/* Ubicación física: letra = columna (izq. a der.), número = piso (1 arriba). Ej.: B2, H9. */
+const ubicHTML = (p, q = "") => p.ubicacion
+  ? `<span class="ubic" title="Ubicación: columna ${esc(p.ubicacion.replace(/\d+$/, ""))}, piso ${esc(p.ubicacion.replace(/^[A-Z]+/, ""))}">📍 ${resaltar(p.ubicacion, q)}</span>`
+  : `<span class="ubic vacia" title="Sin ubicación asignada">📍 —</span>`;
 
 const refsHTML = (p, q = "", sep = " · ") =>
   p.refs.length ? p.refs.map((r) => resaltar(r, q)).join(sep) : '<i class="meta">sin referencias</i>';
@@ -212,6 +217,7 @@ async function buscarEnInicio() {
         ${g.items.map((p) => `
           <div class="opcion ${i === selInicio ? "sel" : ""}" data-i="${i++}">
             <div class="refs">${refsHTML(p, q)}</div>
+            ${ubicHTML(p, q)}
             ${dispHTML(p)}
             <span class="precio-peq">${dinero(p.precio)}</span>
           </div>`).join("")}
@@ -254,6 +260,9 @@ async function pintarFicha() {
         <div class="chips" id="ficha-refs"></div>
       </div>
       <div class="lado">
+        ${p.ubicacion
+          ? `<div class="ubic grande" title="Columna ${esc(p.ubicacion.replace(/\d+$/, ""))}, piso ${esc(p.ubicacion.replace(/^[A-Z]+/, ""))}">📍 ${esc(p.ubicacion)}${p.categoria ? `<small>${esc(p.categoria)}</small>` : ""}</div>`
+          : `<button class="link" data-f="editar">📍 Asignar ubicación</button>`}
         ${dispHTML(p)}
         <span class="precio">${dinero(p.precio)}</span>
         <div class="botones">
@@ -303,6 +312,7 @@ async function pintarInventario() {
     <tr>
       <td>${fotoHTML(p)}</td>
       <td><div class="chips peq">${p.refs.length ? p.refs.map((r) => `<span class="chip-ref">${resaltar(r, q)}</span>`).join("") : '<span class="meta">—</span>'}</div></td>
+      <td>${ubicHTML(p, q)}</td>
       <td><span class="codigo">${resaltar(p.codigo || "", q)}</span></td>
       <td class="n">${dinero(p.costo)}</td>
       <td class="n">${dinero(p.precio)}</td>
@@ -325,7 +335,7 @@ async function pintarInventario() {
           ${t.productos ? "" : `<button class="link peligro" data-t="borrar" data-id="${t.id}">Eliminar</button>`}
         </div>
         ${items.length ? `<table>
-          <thead><tr><th class="foto-col"></th><th>Sirve para</th><th>Código</th><th class="n">Costo</th><th class="n">Precio</th><th class="n">Stock</th><th></th></tr></thead>
+          <thead><tr><th class="foto-col"></th><th>Sirve para</th><th>Ubicación</th><th>Código</th><th class="n">Costo</th><th class="n">Precio</th><th class="n">Stock</th><th></th></tr></thead>
           <tbody>${items.map(fila).join("")}</tbody></table>`
         : `<p class="vacio">${q ? "Ningún producto de este tipo coincide." : "Sin productos. Usa «+ Producto»."}</p>`}
       </div>`;
@@ -363,8 +373,10 @@ function formProducto(p = {}, alGuardar) {
   modal(nuevo ? "Nuevo producto" : "Editar producto",
     campo("tipo", "Tipo de producto *", p.tipo ?? "", "text", 'required list="lista-tipos" placeholder="Ej.: Vidrio antiespía" autocomplete="off"') +
     `<div class="campo"><label>Sirve para (referencias) — Enter para añadir</label><div class="chips en-form" id="form-refs"></div></div>` +
-    `<div class="campos2">${campo("categoria", "Categoría del tipo", p.categoria ?? "", "text", 'list="lista-cats" placeholder="Ej.: Vidrios" autocomplete="off"')}
-      <div class="campo"><label>Código (automático)</label><input value="${esc(p.codigo || "Se genera al guardar")}" disabled></div></div>` +
+    `<div class="campos2">${campo("categoria", "Categoría del tipo (mueble)", p.categoria ?? "", "text", 'list="lista-cats" placeholder="Ej.: Vidrios" autocomplete="off"')}
+      ${campo("ubicacion", "Ubicación (columna + piso)", p.ubicacion ?? "", "text", 'class="mayus" maxlength="6" placeholder="Ej.: B2, H9" autocomplete="off"')}</div>` +
+    `<p class="meta ayuda">Letra = columna de izquierda a derecha (A es la primera). Número = piso, 1 arriba y hacia abajo.</p>` +
+    `<div class="campo"><label>Código (automático)</label><input value="${esc(p.codigo || "Se genera al guardar")}" disabled></div>` +
     `<div class="campos2">${campo("costo", "Costo unitario (proveedor)", p.costo ?? "", "number", 'step="any" min="0"')}${campo("precio", "Precio de venta", p.precio ?? "", "number", 'step="any" min="0"')}</div>` +
     `<div class="campos2">${nuevo ? campo("stock", "Stock inicial", 0, "number", 'step="1" min="0"') : ""}${campo("stock_min", "Alerta de stock mínimo", p.stock_min ?? 0, "number", 'step="1" min="0"')}</div>`,
     (d) => {
@@ -416,7 +428,7 @@ function pintarSugerencias() {
   $("#sugerencias").innerHTML = sugeridos.map((p, i) => `
     <li data-i="${i}" class="${i === selSug ? "sel" : ""} ${p.stock <= 0 ? "agotado" : ""}">
       <span><b>${resaltar(p.tipo, qVenta)}</b><br><span class="meta">${refsHTML(p, qVenta)}</span></span>
-      <span class="meta">${p.stock > 0 ? `${p.stock} disp. · ${dinero(p.precio)}` : "Agotado"}</span>
+      <span class="meta">${ubicHTML(p, qVenta)} ${p.stock > 0 ? `${p.stock} disp. · ${dinero(p.precio)}` : "Agotado"}</span>
     </li>`).join("");
 }
 
@@ -556,7 +568,7 @@ function enlazar() {
   // inicio: buscador de disponibilidad
   const bi = $("#buscar-inicio"), desp = $("#desp-inicio");
   bi.addEventListener("input", debounce(buscarEnInicio, 120));
-  bi.addEventListener("focus", () => { if (bi.value.trim()) buscarEnInicio(); });
+  bi.addEventListener("click", () => { if (bi.value.trim() && desp.hidden) buscarEnInicio(); });
   bi.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown") { e.preventDefault(); moverSeleccion(1); }
     if (e.key === "ArrowUp") { e.preventDefault(); moverSeleccion(-1); }

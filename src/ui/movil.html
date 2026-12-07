@@ -73,7 +73,7 @@ async function cargar() {
   $("#lista").innerHTML = ps.length ? ps.map((p) => `
     <li data-id="${p.id}" data-n="${esc(p.tipo || p.nombre)}${p.refs?.length ? " · " + esc(p.refs.join(", ")) : ""}">
       ${p.foto ? `<img src="/fotos/${p.foto}?t=${token}" alt="">` : '<div class="ph"></div>'}
-      <div class="n"><b>${esc(p.tipo || p.nombre)}</b><span>${esc((p.refs || []).join(" · ") || p.codigo || "")} · stock ${p.stock}</span></div>
+      <div class="n"><b>${esc(p.tipo || p.nombre)}</b><span>${p.ubicacion ? "📍 " + esc(p.ubicacion) + " · " : ""}${esc((p.refs || []).join(" · ") || p.codigo || "")} · stock ${p.stock}</span></div>
       <span class="${p.foto ? "hecho" : ""}">${p.foto ? "✓" : "＋"}</span>
     </li>`).join("") : '<li class="vacio">Sin resultados</li>';
 }

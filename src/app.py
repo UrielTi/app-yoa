@@ -190,6 +190,8 @@ class Api:
                 con.execute("ALTER TABLE productos ADD COLUMN foto TEXT")
             if "tipo_id" not in cols:
                 con.execute("ALTER TABLE productos ADD COLUMN tipo_id INTEGER")
+            if "ubicacion" not in cols:
+                con.execute("ALTER TABLE productos ADD COLUMN ubicacion TEXT DEFAULT ''")
             # migración: productos sin tipo → el tipo es su nombre; productos sin código → código automático
             for p in con.execute("SELECT id, nombre, categoria FROM productos WHERE tipo_id IS NULL").fetchall():
                 con.execute("UPDATE productos SET tipo_id=? WHERE id=?",
@@ -315,7 +317,9 @@ class Api:
         if tokens:
             def coincide(p):
                 texto = normalizar(" ".join([p["tipo"], p["categoria"], p["codigo"] or "", *p["refs"]]))
-                return all(t in texto for t in tokens)
+                ubic = normalizar(p.get("ubicacion") or "")
+                # la ubicación cuenta solo si se escribe completa (b2), para no mezclarla con referencias (a12)
+                return all(t in texto or t == ubic for t in tokens)
             prods = [p for p in prods if coincide(p)]
         prods.sort(key=lambda p: (normalizar(p["tipo"]), normalizar(", ".join(p["refs"]))))
         return prods
@@ -377,6 +381,9 @@ class Api:
         refs = p.get("refs")
         if isinstance(refs, str):
             refs = [r for r in refs.split(",")]
+        ubic = re.sub(r"\s+", "", str(p.get("ubicacion") or "")).upper()
+        if ubic and not re.fullmatch(r"[A-Z]{1,2}\d{1,3}", ubic):
+            return {"ok": False, "error": "Ubicación: usa letra de la columna + número del piso, ej.: B2 o H9"}
         with conectar() as con:
             tid = self._tipo_id(con, tipo, p.get("categoria"))
             tipo = con.execute("SELECT nombre FROM tipos WHERE id=?", (tid,)).fetchone()["nombre"]
@@ -398,6 +405,8 @@ class Api:
                     self._entrada(con, pid, inicial, valores[2], "Stock inicial")
             if refs is not None:
                 self._poner_refs(con, pid, refs)
+            if "ubicacion" in p:
+                con.execute("UPDATE productos SET ubicacion=? WHERE id=?", (ubic, pid))
         return {"ok": True, "id": pid}
 
     def agregar_referencia(self, pid: int, ref: str):
