@@ -305,6 +305,7 @@ svg.ico { width: 16px; height: 16px; flex: none; vertical-align: -3px; }
 [data-ico] { display: inline-flex; align-items: center; gap: 7px; }
 .nav button[data-ico] { display: flex; }
 .nav button svg.ico { width: 17px; height: 17px; opacity: .85; }
+button.icono { display: inline-flex; align-items: center; justify-content: center; gap: 0; }
 button.icono svg.ico { width: 20px; height: 20px; }
 .link svg.ico { width: 14px; height: 14px; }
 .ubic svg.ico { width: 13px; height: 13px; vertical-align: -2px; color: var(--texto-2); }
