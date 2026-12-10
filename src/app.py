@@ -195,6 +195,10 @@ class Api:
                 con.execute("ALTER TABLE ventas ADD COLUMN metodo_pago TEXT DEFAULT 'Efectivo'")
             if "comprobante" not in vcols:
                 con.execute("ALTER TABLE ventas ADD COLUMN comprobante TEXT")
+            if "descuento" not in vcols:
+                con.execute("ALTER TABLE ventas ADD COLUMN descuento REAL NOT NULL DEFAULT 0")
+            if "icono" not in [r["name"] for r in con.execute("PRAGMA table_info(tipos)")]:
+                con.execute("ALTER TABLE tipos ADD COLUMN icono TEXT DEFAULT ''")
             if "ubicacion" not in cols:
                 con.execute("ALTER TABLE productos ADD COLUMN ubicacion TEXT DEFAULT ''")
             # migración: productos sin tipo → el tipo es su nombre; productos sin código → código automático
@@ -299,7 +303,7 @@ class Api:
     # con su propio stock y precio. productos.nombre guarda el nombre del tipo (sincronizado).
     def _productos_con_refs(self, con, where: str = "p.activo = 1", args=()):
         prods = filas(con.execute(
-            f"""SELECT p.*, t.nombre AS tipo, t.categoria AS tipo_categoria
+            f"""SELECT p.*, t.nombre AS tipo, t.categoria AS tipo_categoria, COALESCE(t.icono,'') AS icono
                 FROM productos p LEFT JOIN tipos t ON t.id = p.tipo_id
                 WHERE {where}""", args))
         refs = {}
@@ -395,8 +399,19 @@ class Api:
             if not m or (m.group(1) and int(m.group(1)) == 0):
                 return {"ok": False, "error": "Ubicación: letra de la columna + número del piso (ej.: B2). En vitrina: #1-A1"}
             ubic = (f"#{int(m.group(1))}-" if m.group(1) else "") + m.group(2)
+        # al crear desde la PC el stock es obligatorio (el celular crea productos rápidos sin stock)
+        if not p.get("id") and "stock" in p:
+            try:
+                inicial = int(str(p.get("stock")).strip())
+            except ValueError:
+                inicial = 0
+            if inicial < 1:
+                return {"ok": False, "error": "Escribe cuántas unidades hay (stock inicial)"}
         with conectar() as con:
             tid = self._tipo_id(con, tipo, p.get("categoria"))
+            if "icono" in p:
+                con.execute("UPDATE tipos SET icono=? WHERE id=?",
+                            (re.sub(r"[^a-z0-9-]", "", str(p.get("icono") or ""))[:40], tid))
             tipo = con.execute("SELECT nombre FROM tipos WHERE id=?", (tid,)).fetchone()["nombre"]
             pid = int(p["id"]) if p.get("id") else 0
             if refs is not None:
@@ -462,17 +477,20 @@ class Api:
         if not nombre:
             return {"ok": False, "error": "Escribe el nombre del tipo"}
         categoria = (t.get("categoria") or "").strip()
+        icono = re.sub(r"[^a-z0-9-]", "", str(t.get("icono") or ""))[:40]
         with conectar() as con:
             otro = self._por_nombre(con, "tipos", nombre, int(t.get("id") or 0))
             if otro:
                 return {"ok": False, "error": f"Ya existe el tipo «{otro['nombre']}»"}
             if t.get("id"):
-                con.execute("UPDATE tipos SET nombre=?, categoria=? WHERE id=?", (nombre, categoria, int(t["id"])))
+                if "categoria" not in t:  # el formulario ya no pide categoría: se conserva la que había
+                    categoria = con.execute("SELECT categoria FROM tipos WHERE id=?", (int(t["id"]),)).fetchone()["categoria"] or ""
+                con.execute("UPDATE tipos SET nombre=?, categoria=?, icono=? WHERE id=?", (nombre, categoria, icono, int(t["id"])))
                 con.execute("UPDATE productos SET nombre=?, actualizado=? WHERE tipo_id=?", (nombre, ahora(), int(t["id"])))
                 tid = int(t["id"])
             else:
-                tid = con.execute("INSERT INTO tipos (nombre, categoria, creado) VALUES (?,?,?)",
-                                  (nombre, categoria, ahora())).lastrowid
+                tid = con.execute("INSERT INTO tipos (nombre, categoria, icono, creado) VALUES (?,?,?,?)",
+                                  (nombre, categoria, icono, ahora())).lastrowid
         return {"ok": True, "id": tid}
 
     def eliminar_tipo(self, tid: int):
@@ -518,7 +536,7 @@ class Api:
                    ORDER BY e.id DESC LIMIT ?""", (int(limite),)))
 
     # ---------- ventas
-    def registrar_venta(self, items: list, nota: str = "", metodo: str = ""):
+    def registrar_venta(self, items: list, nota: str = "", metodo: str = "", descuento: float = 0):
         """Una venta puede tener varios productos (un "pack"): 1 vidrio + 1 estuche + 1 cargador."""
         if not items:
             return {"ok": False, "error": "La venta no tiene productos"}
@@ -541,8 +559,15 @@ class Api:
                 lineas.append((prod, cant, precio, nom))
                 total += precio * cant
                 costo_total += prod["costo"] * cant
-            cur = con.execute("INSERT INTO ventas (fecha, total, costo, nota, metodo_pago) VALUES (?,?,?,?,?)",
-                              (ahora(), round(total, 2), round(costo_total, 2), nota or "", metodo))
+            try:
+                descuento = round(float(descuento or 0), 2)
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "El descuento no es un número válido"}
+            if descuento < 0 or descuento >= total:
+                return {"ok": False, "error": "El descuento debe ser menor que el total de la venta"}
+            total -= descuento  # el total guardado ya es lo que pagó el cliente (la ganancia baja igual)
+            cur = con.execute("INSERT INTO ventas (fecha, total, costo, nota, metodo_pago, descuento) VALUES (?,?,?,?,?,?)",
+                              (ahora(), round(total, 2), round(costo_total, 2), nota or "", metodo, descuento))
             vid = cur.lastrowid
             for prod, cant, precio, nom in lineas:
                 con.execute("""INSERT INTO venta_items (venta_id, producto_id, nombre, cantidad,
@@ -609,7 +634,8 @@ class Api:
         fmt = {"hora": "%H", "dia": "%d", "mes": "%m"}[gran]
         with conectar() as con:
             tot = dict(con.execute(
-                """SELECT COUNT(*) AS ventas, COALESCE(SUM(total),0) AS total, COALESCE(SUM(costo),0) AS costo
+                """SELECT COUNT(*) AS ventas, COALESCE(SUM(total),0) AS total, COALESCE(SUM(costo),0) AS costo,
+                          COALESCE(SUM(descuento),0) AS descuentos
                    FROM ventas WHERE anulada=0 AND fecha >= ? AND fecha < ?""", (desde, hasta)).fetchone())
             unidades = con.execute(
                 """SELECT COALESCE(SUM(i.cantidad),0) FROM venta_items i JOIN ventas v ON v.id=i.venta_id

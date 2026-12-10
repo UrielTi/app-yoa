@@ -25,7 +25,7 @@ jobs:
           $v = "${{ github.ref_name }}".TrimStart("v")
           (Get-Content src/app.py) -replace 'VERSION = ".*"', "VERSION = `"$v`"" | Set-Content src/app.py -Encoding utf8
       - name: Compilar
-        run: pyinstaller --noconfirm --onefile --windowed --name Inventario --add-data "src/ui;ui" --paths src --distpath dist src/app.py
+        run: pyinstaller --noconfirm --onefile --windowed --name Inventario --icon src/ui/icono.ico --add-data "src/ui;ui" --paths src --distpath dist src/app.py
       - name: Publicar Release
         env:
           GH_TOKEN: ${{ github.token }}

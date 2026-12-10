@@ -4,17 +4,18 @@
 <meta charset="utf-8">
 <title>Inventario</title>
 <link rel="stylesheet" href="estilos.css">
+<link rel="icon" href="icono.png">
 </head>
 <body>
 <aside class="nav">
   <div class="marca">Inventario</div>
-  <button data-vista="inicio" class="activo">Inicio</button>
-  <button data-vista="inventario">Inventario</button>
-  <button data-vista="ventas">Ventas</button>
-  <button data-vista="reportes">Reportes</button>
+  <button data-vista="inicio" class="activo" data-ico="house">Inicio</button>
+  <button data-vista="inventario" data-ico="package">Inventario</button>
+  <button data-vista="ventas" data-ico="shopping-cart">Ventas</button>
+  <button data-vista="reportes" data-ico="chart-column">Reportes</button>
   <div class="nav-pie">
-    <button id="abrir-movil">📱 Celular</button>
-    <button id="tema" title="Cambiar tema">◐ Tema</button>
+    <button id="abrir-movil" data-ico="smartphone">Celular</button>
+    <button id="tema" title="Cambiar tema" data-ico="sun-moon">Tema</button>
     <div class="version" id="version"></div>
   </div>
 </aside>
@@ -34,8 +35,8 @@
         <input class="buscar grande" id="buscar-inicio" placeholder="¿Hay disponible…?  Ej.: vidrio a12, estuche g22" autocomplete="off">
         <div class="desplegable" id="desp-inicio" hidden></div>
       </div>
-      <button class="icono" id="ini-registrar" title="Registrar este producto en el inventario">＋</button>
-      <button class="icono" id="ini-recordar" title="Crear recordatorio para conseguir este producto">🔔</button>
+      <button class="icono" id="ini-registrar" title="Registrar este producto en el inventario" data-ico="plus"></button>
+      <button class="icono" id="ini-recordar" title="Crear recordatorio para conseguir este producto" data-ico="bell-plus"></button>
     </div>
     <div id="ficha-inicio"></div>
 
@@ -52,8 +53,8 @@
     <header>
       <h1>Inventario</h1>
       <input class="buscar" id="buscar-prod" placeholder="Buscar por tipo, referencia (A12) o código…  (Ctrl+F)">
-      <button id="nuevo-tipo">+ Tipo</button>
-      <button class="primario" id="nuevo-prod">+ Producto</button>
+      <button id="nuevo-tipo" data-ico="plus">Tipo</button>
+      <button class="primario" id="nuevo-prod" data-ico="plus">Producto</button>
     </header>
     <div id="inv-grupos"></div>
     <p class="vacio" id="prod-vacio" hidden></p>
@@ -75,7 +76,7 @@
         <div class="campo-pago">
           <label>Método de pago *</label>
           <div class="metodos" id="metodos">
-            <button type="button" data-m="Efectivo">💵 Efectivo</button>
+            <button type="button" data-m="Efectivo" data-ico="banknote">Efectivo</button>
             <button type="button" data-m="Nequi">Nequi</button>
             <button type="button" data-m="Nu">Nu</button>
             <button type="button" data-m="Bancolombia">Bancolombia</button>
@@ -84,11 +85,20 @@
           <input id="metodo-otro" list="lista-metodos" placeholder="¿Cuál? Ej.: Daviplata, tarjeta…" hidden autocomplete="off">
         </div>
         <input id="nota-venta" placeholder="Nota (opcional): cliente, teléfono…">
+        <div class="descuento">
+          <button type="button" class="link" id="abrir-desc" data-ico="percent">Aplicar descuento</button>
+          <div class="desc-campo" id="desc-campo" hidden>
+            <label for="desc-monto">Descuento $</label>
+            <input type="number" id="desc-monto" min="0" step="any" placeholder="Ej.: 5000">
+            <button type="button" class="link peligro" id="quitar-desc" title="Quitar descuento" data-ico="x"></button>
+          </div>
+        </div>
+        <div class="desglose" id="desglose" hidden><span>Subtotal <b id="subtotal-venta"></b></span><span>Descuento <b id="desc-venta"></b></span></div>
         <div class="total-fila"><span>Total</span><strong id="total-venta">$0</strong></div>
         <button class="primario ancho" id="cobrar">Registrar venta</button>
       </div>
       <div class="panel">
-        <h2 class="con-accion">Historial <button class="link" id="actualizar-hist" title="Volver a cargar el historial (comprobantes recién enviados)">⟳ Actualizar</button></h2>
+        <h2 class="con-accion">Historial <button class="link" id="actualizar-hist" title="Volver a cargar el historial (comprobantes recién enviados)" data-ico="refresh-cw">Actualizar</button></h2>
         <input class="buscar" id="buscar-hist" placeholder="Buscar por producto, método (nequi), nota, fecha (2026-12) o #id…">
         <ul class="lista historial" id="historial"></ul>
       </div>
@@ -106,7 +116,7 @@
         <button data-p="anio">Anual</button>
       </div>
       <input type="date" id="fecha-ref">
-      <button id="exportar">Exportar a Obsidian</button>
+      <button id="exportar" data-ico="file-down">Exportar a Obsidian</button>
     </header>
     <h2 class="etiqueta-periodo" id="etiqueta-periodo"></h2>
     <div class="tarjetas" id="rep-kpis"></div>
@@ -151,7 +161,7 @@
   <p id="foto-titulo" class="meta"></p>
   <p>Si quieres guardar la captura de la transferencia, <b>abre la app en el celular</b> (pestaña 🧾 Ventas) <b>o escanea el QR</b>. Es opcional.</p>
   <div id="foto-qr" hidden><div class="qr"></div><p class="meta url"></p><p class="meta">Mismo Wi-Fi que esta PC → pestaña 🧾 Ventas → 📷 Tomar foto.</p></div>
-  <div class="acciones"><button id="foto-ver-qr">📱 Mostrar QR</button><button class="primario" id="foto-cerrar">Listo</button></div>
+  <div class="acciones"><button id="foto-ver-qr" data-ico="smartphone">Mostrar QR</button><button class="primario" id="foto-cerrar">Listo</button></div>
 </dialog>
 <div id="aviso"></div>
 <datalist id="lista-refs"></datalist>
@@ -164,6 +174,7 @@
   <div class="acciones"><button class="primario" id="comp-cerrar">Cerrar</button></div>
 </dialog>
 
+<script src="iconos.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

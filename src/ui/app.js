@@ -85,17 +85,57 @@ function partesUbic(u = "") {
 const tituloUbic = (u) => { const x = partesUbic(u); return `${x.vitrina ? `Vitrina ${x.vitrina}, ` : ""}columna ${x.col}, piso ${x.piso}`; };
 const ubicTexto = (u, q = "") => { const x = partesUbic(u); return x.vitrina ? `<b class="vit">#${x.vitrina}</b>-${resaltar(x.pos, q)}` : resaltar(u, q); };
 const ubicHTML = (p, q = "") => p.ubicacion
-  ? `<span class="ubic" title="Ubicación: ${esc(tituloUbic(p.ubicacion))}">📍 ${ubicTexto(p.ubicacion, q)}</span>`
-  : `<span class="ubic vacia" title="Sin ubicación asignada">📍 —</span>`;
+  ? `<span class="ubic" title="Ubicación: ${esc(tituloUbic(p.ubicacion))}">${ico("map-pin")} ${ubicTexto(p.ubicacion, q)}</span>`
+  : `<span class="ubic vacia" title="Sin ubicación asignada">${ico("map-pin")} —</span>`;
 
 const refsHTML = (p, q = "", sep = " · ") =>
   p.refs.length ? p.refs.map((r) => resaltar(r, q)).join(sep) : '<i class="meta">sin referencias</i>';
 
 /* Agrupa productos por tipo conservando el orden (el backend ya los ordena por tipo). */
+// Icono del tipo de producto: el elegido, o uno sugerido por el nombre, o una caja genérica.
+const tipoIco = (icono, nombre, clase = "tipo") => ico(icono || iconoSugerido(nombre) || "package", clase);
+
+// Pone el icono de Lucide en los elementos estáticos con data-ico="nombre".
+function ponerIconos(raiz = document) {
+  raiz.querySelectorAll("[data-ico]").forEach((el) => {
+    if (!el.querySelector(":scope > svg.ico")) el.insertAdjacentHTML("afterbegin", ico(el.dataset.ico));
+  });
+}
+
+/* Selector de icono para un tipo: botón con el icono actual que abre una cuadrícula. */
+function selectorIcono(contenedor, inicial, alCambiar) {
+  let valor = inicial || "";
+  contenedor.innerHTML = `<button type="button" class="btn-icono" title="Elegir icono del tipo"></button>
+    <div class="paleta" hidden>
+      <div class="paleta-grid">${CATALOGO_TIPOS.map(([k, n]) => `<button type="button" data-k="${k}" title="${esc(n)}">${ico(k)}</button>`).join("")}</div>
+      <div class="paleta-pie"><span class="meta" data-nombre>Elige un icono</span><button type="button" class="link" data-k="">Sin icono</button></div>
+    </div>`;
+  const btn = contenedor.querySelector(".btn-icono"), pal = contenedor.querySelector(".paleta");
+  (contenedor.closest(".campo") || contenedor).appendChild(pal); // se despliega debajo del campo, sin recortarse
+  const pintar = () => {
+    btn.innerHTML = valor ? ico(valor) : ico("smile-plus");
+    btn.classList.toggle("vacio", !valor);
+    btn.title = valor ? `Icono: ${NOMBRE_ICONO[valor] || valor} (clic para cambiar)` : "Elegir icono del tipo";
+    pal.querySelectorAll("[data-k]").forEach((b) => b.classList.toggle("activo", b.dataset.k === valor && !!valor));
+  };
+  btn.onclick = () => { pal.hidden = !pal.hidden; };
+  pal.addEventListener("mouseover", (e) => {
+    const b = e.target.closest("[data-k]");
+    if (b) pal.querySelector("[data-nombre]").textContent = b.dataset.k ? NOMBRE_ICONO[b.dataset.k] : "Sin icono";
+  });
+  pal.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-k]");
+    if (!b) return;
+    valor = b.dataset.k; pal.hidden = true; pintar(); alCambiar?.(valor, true);
+  });
+  pintar();
+  return { get valor() { return valor; }, poner(v) { valor = v || ""; pintar(); } };
+}
+
 function agrupar(ps) {
   const grupos = new Map();
   for (const p of ps) {
-    if (!grupos.has(p.tipo_id)) grupos.set(p.tipo_id, { tipo: p.tipo, categoria: p.categoria, items: [] });
+    if (!grupos.has(p.tipo_id)) grupos.set(p.tipo_id, { tipo: p.tipo, icono: p.icono, categoria: p.categoria, items: [] });
     grupos.get(p.tipo_id).items.push(p);
   }
   return [...grupos.values()];
@@ -118,7 +158,7 @@ async function cargarListas() {
 function chipEditor(el, refs, { agregar, quitar } = {}) {
   const pintar = () => {
     el.innerHTML = refs.map((r, i) =>
-      `<span class="chip-ref">${esc(r)}<button type="button" data-q="${i}" title="Quitar ${esc(r)}">✕</button></span>`).join("") +
+      `<span class="chip-ref">${esc(r)}<button type="button" data-q="${i}" title="Quitar ${esc(r)}">${ico("x")}</button></span>`).join("") +
       `<input class="nueva-ref" list="lista-refs" placeholder="+ añadir referencia" autocomplete="off">`;
   };
   const anadir = async (inp) => {
@@ -178,7 +218,7 @@ async function pintarInicio() {
     k("Invertido en inventario", dinero(t.invertido), `${t.unidades} unidades · valdría ${dinero(t.a_precio)} vendido`);
   $("#recordatorios").innerHTML = t.recordatorios.length
     ? t.recordatorios.map((r) => `<li><span>${esc(r.texto)}${r.nota ? `<br><span class="meta">${esc(r.nota)}</span>` : ""}</span>
-        <span class="acc"><button class="link" data-rec-reg="${r.id}" title="Ya llegó: registrarlo en el inventario">Registrar</button><button class="link peligro" data-rec-x="${r.id}" title="Descartar">✕</button></span></li>`).join("")
+        <span class="acc"><button class="link" data-rec-reg="${r.id}" title="Ya llegó: registrarlo en el inventario">Registrar</button><button class="link peligro" data-rec-x="${r.id}" title="Descartar">${ico("x")}</button></span></li>`).join("")
     : `<li class="meta">Nada pendiente</li>`;
   estado.recordatorios = t.recordatorios;
   $("#bajo-stock").innerHTML = t.bajo_stock.length
@@ -216,13 +256,13 @@ async function buscarEnInicio() {
     resaltarBotones(true);
     d.innerHTML = `<div class="no-hay"><span><b>«${esc(q)}»</b> no está en el inventario.
       ${recs.length ? `<br>Ya tienes un recordatorio: ${recs.map((r) => esc(r.texto)).join(", ")}` : ""}</span>
-      <button class="primario" data-ini="registrar">＋ Registrar producto</button>
-      <button data-ini="recordar">🔔 Recordar conseguirlo</button></div>`;
+      <button class="primario" data-ini="registrar">${ico("plus")} Registrar producto</button>
+      <button data-ini="recordar">${ico("bell-plus")} Recordar conseguirlo</button></div>`;
   } else {
     let i = 0;
     d.innerHTML = grupos.map((g) => `
       <div class="grupo">
-        <div class="grupo-tipo">${resaltar(g.tipo, q)}${g.categoria ? ` <span class="chip">${esc(g.categoria)}</span>` : ""}</div>
+        <div class="grupo-tipo">${tipoIco(g.icono, g.tipo)}${resaltar(g.tipo, q)}${g.categoria ? ` <span class="chip">${esc(g.categoria)}</span>` : ""}</div>
         ${g.items.map((p) => `
           <div class="opcion ${i === selInicio ? "sel" : ""}" data-i="${i++}">
             <div class="refs">${refsHTML(p, q)}</div>
@@ -263,22 +303,22 @@ async function pintarFicha() {
     <div class="ficha">
       ${fotoHTML(p)}
       <div>
-        <div class="tit"><h3>${esc(p.tipo)}</h3>${p.categoria ? `<span class="chip">${esc(p.categoria)}</span>` : ""}
+        <div class="tit">${tipoIco(p.icono, p.tipo, "tipo grande")}<h3>${esc(p.tipo)}</h3>${p.categoria ? `<span class="chip">${esc(p.categoria)}</span>` : ""}
           <span class="codigo" title="Código automático (no editable)">${esc(p.codigo || "")}</span></div>
         <div class="etq">Sirve para — escribe y pulsa Enter para añadir otra referencia</div>
         <div class="chips" id="ficha-refs"></div>
       </div>
       <div class="lado">
         ${p.ubicacion
-          ? `<div class="ubic grande" title="${esc(tituloUbic(p.ubicacion))}">📍 ${ubicTexto(p.ubicacion)}${p.categoria ? `<small>${esc(p.categoria)}</small>` : ""}</div>`
-          : `<button class="link" data-f="editar">📍 Asignar ubicación</button>`}
+          ? `<div class="ubic grande" title="${esc(tituloUbic(p.ubicacion))}">${ico("map-pin")} ${ubicTexto(p.ubicacion)}${p.categoria ? `<small>${esc(p.categoria)}</small>` : ""}</div>`
+          : `<button class="link" data-f="editar">${ico("map-pin")} Asignar ubicación</button>`}
         ${dispHTML(p)}
         <span class="precio">${dinero(p.precio)}</span>
         <div class="botones">
           <button class="primario" data-f="vender" ${p.stock <= 0 ? "disabled" : ""}>Vender</button>
           <button data-f="stock">+ Stock</button>
           <button data-f="editar">Editar</button>
-          <button class="link" data-f="cerrar" title="Cerrar">✕</button>
+          <button class="link" data-f="cerrar" title="Cerrar">${ico("x")}</button>
         </div>
       </div>
     </div>`;
@@ -327,9 +367,9 @@ async function pintarInventario() {
       <td class="n">${dinero(p.precio)}</td>
       <td class="n ${p.stock <= p.stock_min ? "stock-bajo" : ""}">${p.stock}</td>
       <td class="acc">
-        <button class="link" data-acc="entrada" data-id="${p.id}" title="Registrar entrada de mercancía">+ Stock</button>
-        <button class="link" data-acc="editar" data-id="${p.id}">Editar</button>
-        <button class="link peligro" data-acc="borrar" data-id="${p.id}">Eliminar</button>
+        <button class="link" data-acc="entrada" data-id="${p.id}" title="Registrar entrada de mercancía">${ico("package-plus")} Stock</button>
+        <button class="link solo-ico" data-acc="editar" data-id="${p.id}" title="Editar">${ico("pencil")}</button>
+        <button class="link peligro solo-ico" data-acc="borrar" data-id="${p.id}" title="Eliminar">${ico("trash-2")}</button>
       </td>
     </tr>`;
   $("#inv-grupos").innerHTML = visibles.map((t) => {
@@ -337,11 +377,11 @@ async function pintarInventario() {
     return `
       <div class="panel grupo-inv">
         <div class="grupo-cab">
-          <b>${resaltar(t.nombre, q)}</b>${t.categoria ? `<span class="chip">${esc(t.categoria)}</span>` : ""}
+          ${tipoIco(t.icono, t.nombre)}<b>${resaltar(t.nombre, q)}</b>${t.categoria ? `<span class="chip">${esc(t.categoria)}</span>` : ""}
           <span class="meta">${t.productos} producto${t.productos === 1 ? "" : "s"} · ${t.stock} und.</span>
-          <button class="link" data-t="add" data-id="${t.id}">+ Producto</button>
-          <button class="link" data-t="editar" data-id="${t.id}">Renombrar</button>
-          ${t.productos ? "" : `<button class="link peligro" data-t="borrar" data-id="${t.id}">Eliminar</button>`}
+          <button class="link" data-t="add" data-id="${t.id}">${ico("plus")} Producto</button>
+          <button class="link" data-t="editar" data-id="${t.id}">${ico("pencil")} Editar tipo</button>
+          ${t.productos ? "" : `<button class="link peligro" data-t="borrar" data-id="${t.id}">${ico("trash-2")} Eliminar</button>`}
         </div>
         ${items.length ? `<table>
           <thead><tr><th class="foto-col"></th><th>Sirve para</th><th>Ubicación</th><th>Código</th><th class="n">Costo</th><th class="n">Precio</th><th class="n">Stock</th><th></th></tr></thead>
@@ -380,16 +420,17 @@ function formProducto(p = {}, alGuardar) {
   const nuevo = !p.id;
   const refs = [...(p.refs || [])];
   modal(nuevo ? "Nuevo producto" : "Editar producto",
-    campo("tipo", "Tipo de producto *", p.tipo ?? "", "text", 'required list="lista-tipos" placeholder="Ej.: Vidrio antiespía" autocomplete="off"') +
+    `<div class="campo"><label>Tipo de producto * <span class="meta">— toca el icono para elegirlo</span></label>
+      <div class="tipo-con-icono"><div class="sel-icono" id="form-icono"></div>
+      <input name="tipo" value="${esc(p.tipo ?? "")}" required list="lista-tipos" placeholder="Ej.: Vidrio antiespía" autocomplete="off"></div></div>` +
     `<div class="campo"><label>Sirve para (referencias) — Enter para añadir</label><div class="chips en-form" id="form-refs"></div></div>` +
-    `<div class="campos2">${campo("categoria", "Categoría del tipo (mueble)", p.categoria ?? "", "text", 'list="lista-cats" placeholder="Ej.: Vidrios" autocomplete="off"')}
-      <div class="campo"><label>Ubicación</label><div class="ubic-campos">
+    `<div class="campo"><label>Ubicación</label><div class="ubic-campos">
         <span class="vit-campo" title="Número de vitrina. Déjalo vacío si está en la mesa">#<input name="vitrina" type="number" min="1" step="1" value="${esc(partesUbic(p.ubicacion).vitrina)}" placeholder="vitrina"></span>
-        <input name="ubicacion" class="mayus" maxlength="5" value="${esc(partesUbic(p.ubicacion).pos || p.ubicacion || "")}" placeholder="Ej.: B2, H9" autocomplete="off"></div></div></div>` +
+        <input name="ubicacion" class="mayus" maxlength="5" value="${esc(partesUbic(p.ubicacion).pos || p.ubicacion || "")}" placeholder="Ej.: B2, H9" autocomplete="off"></div></div>` +
     `<p class="meta ayuda">Letra = columna de izquierda a derecha (A es la primera). Número = piso, 1 arriba y hacia abajo. Si está en una vitrina, escribe su número en <b class="vit">#</b> → queda <b class="vit">#1</b>-A1.</p>` +
     `<div class="campo"><label>Código (automático)</label><input value="${esc(p.codigo || "Se genera al guardar")}" disabled></div>` +
     `<div class="campos2">${campo("costo", "Costo unitario (proveedor)", p.costo ?? "", "number", 'step="any" min="0"')}${campo("precio", "Precio de venta", p.precio ?? "", "number", 'step="any" min="0"')}</div>` +
-    `<div class="campos2">${nuevo ? campo("stock", "Stock inicial", 0, "number", 'step="1" min="0"') : ""}${campo("stock_min", "Alerta de stock mínimo", p.stock_min ?? 0, "number", 'step="1" min="0"')}</div>`,
+    `<div class="campos2">${nuevo ? campo("stock", "Stock inicial *", p.stock || "", "number", 'step="1" min="1" required placeholder="¿Cuántas hay?"') : ""}${campo("stock_min", "Alerta de stock mínimo", p.stock_min ?? 0, "number", 'step="1" min="0"')}</div>`,
     (d) => {
       const pend = editor.pendiente(); // referencia escrita sin pulsar Enter
       if (pend && !refs.some((r) => norm(r) === norm(pend))) refs.push(pend);
@@ -397,25 +438,35 @@ function formProducto(p = {}, alGuardar) {
       if (vit && !pos) return Promise.resolve({ ok: false, error: "Escribe en qué parte de la vitrina está (columna + piso), ej.: A1" });
       d.ubicacion = vit ? `#${vit}-${pos}` : pos;
       delete d.vitrina;
+      if (nuevo && !(parseInt(d.stock, 10) >= 1)) return Promise.resolve({ ok: false, error: "Escribe cuántas unidades hay (stock inicial)" });
+      d.icono = icono.valor;
       const r = api.guardar_producto({ ...d, refs, id: p.id });
       r.then((x) => { if (x.ok) { aviso(nuevo ? "Producto creado" : "Producto actualizado"); alGuardar?.(x); } });
       return r;
     });
   const editor = chipEditor($("#form-refs"), refs);
-  // al elegir un tipo existente, trae su categoría
-  const tipoInp = $("#form-modal [name=tipo]"), catInp = $("#form-modal [name=categoria]");
-  tipoInp.addEventListener("change", () => {
-    const t = estado.tipos.find((t) => norm(t.nombre) === norm(tipoInp.value));
-    if (t && !catInp.value) catInp.value = t.categoria || "";
+  // icono del tipo: el que ya tiene; si no, uno sugerido por el nombre hasta que elijas otro
+  const tipoInp = $("#form-modal [name=tipo]");
+  const delTipo = (nombre) => estado.tipos.find((t) => norm(t.nombre) === norm(nombre));
+  let elegidoAMano = false;
+  const icono = selectorIcono($("#form-icono"), delTipo(p.tipo)?.icono || p.icono || iconoSugerido(p.tipo || ""), () => (elegidoAMano = true));
+  tipoInp.addEventListener("input", () => {
+    if (elegidoAMano) return;
+    const t = delTipo(tipoInp.value);
+    icono.poner(t?.icono || iconoSugerido(tipoInp.value));
   });
 }
 
 function formTipo(t = {}) {
-  modal(t.id ? "Renombrar tipo" : "Nuevo tipo de producto",
-    campo("nombre", "Nombre del tipo *", t.nombre ?? "", "text", 'required placeholder="Ej.: Vidrio antiespía, Estuche silicón"') +
-    campo("categoria", "Categoría (opcional)", t.categoria ?? "", "text", 'list="lista-cats" placeholder="Ej.: Vidrios, Estuches"') +
+  modal(t.id ? "Editar tipo de producto" : "Nuevo tipo de producto",
+    `<div class="campo"><label>Nombre del tipo * <span class="meta">— toca el icono para elegirlo</span></label>
+      <div class="tipo-con-icono"><div class="sel-icono" id="form-icono"></div>
+      <input name="nombre" value="${esc(t.nombre ?? "")}" required placeholder="Ej.: Vidrio antiespía, Estuche silicón" autocomplete="off"></div></div>` +
     (t.id && t.productos ? `<p class="meta">El nuevo nombre se aplicará a sus ${t.productos} producto(s).</p>` : ""),
-    (d) => { const r = api.guardar_tipo({ ...d, id: t.id }); r.then((x) => x.ok && aviso(t.id ? "Tipo actualizado" : "Tipo creado")); return r; });
+    (d) => { const r = api.guardar_tipo({ ...d, icono: icono.valor, id: t.id }); r.then((x) => x.ok && aviso(t.id ? "Tipo actualizado" : "Tipo creado")); return r; });
+  let elegidoAMano = !!t.icono;
+  const icono = selectorIcono($("#form-icono"), t.icono || iconoSugerido(t.nombre || ""), () => (elegidoAMano = true));
+  $("#form-modal [name=nombre]").addEventListener("input", (e) => { if (!elegidoAMano) icono.poner(iconoSugerido(e.target.value)); });
 }
 
 function formEntrada(p) {
@@ -442,7 +493,7 @@ async function buscarParaVenta() {
 function pintarSugerencias() {
   $("#sugerencias").innerHTML = sugeridos.map((p, i) => `
     <li data-i="${i}" class="${i === selSug ? "sel" : ""} ${p.stock <= 0 ? "agotado" : ""}">
-      <span><b>${resaltar(p.tipo, qVenta)}</b><br><span class="meta">${refsHTML(p, qVenta)}</span></span>
+      <span class="con-ico">${tipoIco(p.icono, p.tipo)}<span><b>${resaltar(p.tipo, qVenta)}</b><br><span class="meta">${refsHTML(p, qVenta)}</span></span></span>
       <span class="meta">${ubicHTML(p, qVenta)} ${p.stock > 0 ? `${p.stock} disp. · ${dinero(p.precio)}` : "Agotado"}</span>
     </li>`).join("");
 }
@@ -454,7 +505,7 @@ function agregarAlCarrito(p) {
   if (ya) {
     if (ya.cantidad >= p.stock) return aviso(`Solo hay ${p.stock} de «${nombre}»`, true);
     ya.cantidad++;
-  } else estado.carrito.push({ id: p.id, nombre, cantidad: 1, precio: p.precio, stock: p.stock });
+  } else estado.carrito.push({ id: p.id, nombre, cantidad: 1, precio: p.precio, stock: p.stock, icono: p.icono, tipo: p.tipo });
   $("#buscar-venta").value = "";
   sugeridos = [];
   pintarSugerencias();
@@ -465,18 +516,36 @@ function agregarAlCarrito(p) {
 function pintarCarrito() {
   $("#carrito").innerHTML = estado.carrito.map((it, i) => `
     <tr>
-      <td>${esc(it.nombre)}</td>
+      <td><span class="con-ico">${tipoIco(it.icono, it.tipo || it.nombre)}${esc(it.nombre)}</span></td>
       <td class="n"><input type="number" min="1" max="${it.stock}" step="1" value="${it.cantidad}" data-i="${i}" data-k="cantidad"></td>
       <td class="n"><input class="precio" type="number" min="0" step="any" value="${it.precio}" data-i="${i}" data-k="precio"></td>
       <td class="n">${dinero(it.cantidad * it.precio)}</td>
-      <td class="acc"><button class="link peligro" data-quitar="${i}">✕</button></td>
+      <td class="acc"><button class="link peligro" data-quitar="${i}" title="Quitar">${ico("x")}</button></td>
     </tr>`).join("");
   $("#carrito-vacio").hidden = estado.carrito.length > 0;
   pintarTotal();
 }
 
+function totales() {
+  const subtotal = estado.carrito.reduce((s, it) => s + it.cantidad * it.precio, 0);
+  const descuento = $("#desc-campo").hidden ? 0 : Math.max(0, parseFloat($("#desc-monto").value) || 0);
+  return { subtotal, descuento, total: subtotal - descuento };
+}
+
 function pintarTotal() {
-  $("#total-venta").textContent = dinero(estado.carrito.reduce((s, it) => s + it.cantidad * it.precio, 0));
+  const t = totales();
+  $("#desglose").hidden = !t.descuento;
+  $("#subtotal-venta").textContent = dinero(t.subtotal);
+  $("#desc-venta").textContent = "−" + dinero(t.descuento);
+  $("#total-venta").textContent = dinero(t.total);
+  $("#total-venta").classList.toggle("mal", t.descuento > 0 && t.total <= 0);
+}
+
+function mostrarDescuento(si) {
+  $("#desc-campo").hidden = !si;
+  $("#abrir-desc").hidden = si;
+  if (si) $("#desc-monto").focus(); else $("#desc-monto").value = "";
+  pintarTotal();
 }
 
 async function pintarVentas() {
@@ -487,9 +556,10 @@ async function pintarVentas() {
       <div class="fila"><span><span class="meta">#${v.id} · ${fechaCorta(v.fecha)}</span></span>
         <span><strong>${dinero(v.total)}</strong>${v.anulada ? ' <span class="chip">anulada</span>' : ` <button class="link peligro" data-anular="${v.id}" title="Anular y devolver stock">Anular</button>`}</span></div>
       <div>${v.items.map((i) => `${i.cantidad}× ${esc(i.nombre)}`).join(" · ")}</div>
+      ${v.descuento > 0 ? `<div class="meta">Descuento −${dinero(v.descuento)} (antes ${dinero(v.total + v.descuento)})</div>` : ""}
       <div class="fila"><span class="chip-metodo">${esc(v.metodo_pago || "Efectivo")}</span>
-        ${v.comprobante ? `<button class="ver-comp" data-comp="${esc(v.comprobante)}" data-vid="${v.id}">📎 Ver comprobante</button>`
-          : (!v.anulada && (v.metodo_pago || "Efectivo") !== "Efectivo") ? `<span class="falta-comp" title="Tómale foto desde el celular: pestaña Ventas">📷 Falta comprobante</span>` : ""}</div>
+        ${v.comprobante ? `<button class="ver-comp" data-comp="${esc(v.comprobante)}" data-vid="${v.id}">${ico("paperclip")} Ver comprobante</button>`
+          : (!v.anulada && (v.metodo_pago || "Efectivo") !== "Efectivo") ? `<span class="falta-comp" title="Tómale foto desde el celular: pestaña Ventas">${ico("camera")} Falta comprobante</span>` : ""}</div>
       ${v.nota ? `<div class="meta">${esc(v.nota)}</div>` : ""}
     </li>`).join("") : `<li class="meta">${estado.qHist ? "Sin resultados" : "Aún no hay ventas"}</li>`;
 }
@@ -531,10 +601,13 @@ async function cobrar() {
     (estado.metodo === "otra" ? $("#metodo-otro") : $("#metodos button")).focus();
     return aviso(estado.metodo === "otra" ? "Escribe cuál fue el método de pago" : "Elige el método de pago", true);
   }
-  const r = await api.registrar_venta(estado.carrito.map(({ id, cantidad, precio }) => ({ id, cantidad, precio })), $("#nota-venta").value, metodo);
+  const { subtotal, descuento } = totales();
+  if (descuento >= subtotal) { $("#desc-monto").focus(); return aviso("El descuento debe ser menor que el total", true); }
+  const r = await api.registrar_venta(estado.carrito.map(({ id, cantidad, precio }) => ({ id, cantidad, precio })), $("#nota-venta").value, metodo, descuento);
   if (!r.ok) return aviso(r.error, true);
   estado.carrito = [];
   $("#nota-venta").value = "";
+  mostrarDescuento(false);
   elegirMetodo(null);
   aviso(`Venta #${r.id} registrada · ${dinero(r.total)}`);
   refrescar();
@@ -551,7 +624,8 @@ async function pintarReportes() {
   $("#rep-kpis").innerHTML =
     k("Total vendido", dinero(t.total)) +
     k("Ganancia bruta", dinero(t.ganancia), `margen ${margen}%`) +
-    k("Ventas", t.ventas) + k("Unidades", t.unidades) + k("Ticket promedio", dinero(t.ticket));
+    k("Ventas", t.ventas) + k("Unidades", t.unidades) + k("Ticket promedio", dinero(t.ticket)) +
+    (t.descuentos ? k("Descuentos dados", dinero(t.descuentos)) : "");
   $("#top").innerHTML = r.top.length
     ? r.top.map((p) => `<tr><td>${esc(p.nombre)}</td><td class="n">${p.unidades}</td><td class="n">${dinero(p.total)}</td></tr>`).join("")
     : `<tr><td colspan="3" class="vacio">Sin ventas en este periodo</td></tr>`;
@@ -716,6 +790,10 @@ function enlazar() {
     if (b) { estado.carrito.splice(+b.dataset.quitar, 1); pintarCarrito(); }
   });
   $("#cobrar").onclick = cobrar;
+  $("#abrir-desc").onclick = () => mostrarDescuento(true);
+  $("#quitar-desc").onclick = () => mostrarDescuento(false);
+  $("#desc-monto").addEventListener("input", pintarTotal);
+  $("#desc-monto").addEventListener("keydown", (e) => { if (e.key === "Enter") cobrar(); });
   $("#metodos").addEventListener("click", (e) => { const b = e.target.closest("button[data-m]"); if (b) elegirMetodo(b.dataset.m); });
   $("#metodo-otro").addEventListener("keydown", (e) => { if (e.key === "Enter") cobrar(); });
   $("#buscar-hist").addEventListener("input", debounce((e) => { estado.qHist = e.target.value; pintarVentas(); }));
@@ -790,7 +868,7 @@ function enlazarExtras() {
     if (ultimo !== null && n !== ultimo) {
       if (document.querySelector("dialog[open]:not(#modal-foto)")) return; // se aplica al cerrar la ventana
       refrescar();
-      aviso("📱 Cambios recibidos del celular");
+      aviso("Cambios recibidos del celular");
       if ($("#modal-foto").open) $("#modal-foto").close();
     }
     ultimo = n;
@@ -805,8 +883,13 @@ function enlazarExtras() {
   };
 }
 
+document.addEventListener("click", (e) => {
+  $$(".paleta:not([hidden])").forEach((p) => { if (!p.parentElement.contains(e.target)) p.hidden = true; });
+});
+
 window.addEventListener("pywebviewready", async () => {
   api = window.pywebview.api;
+  ponerIconos();
   enlazar();
   enlazarExtras();
   api.version().then((v) => ($("#version").textContent = "v" + v));
