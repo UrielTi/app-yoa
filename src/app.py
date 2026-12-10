@@ -37,6 +37,29 @@ def base_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def script_actualizacion(nuevo: Path, exe: Path, pid: int) -> str:
+    """Script que reemplaza el .exe cuando la app ya cerró: espera al proceso, reintenta
+    mientras el archivo siga bloqueado (antivirus, OneDrive) y deja un registro."""
+    return "\r\n".join([
+        "@echo off", "setlocal",
+        f'set "LOG={exe.parent / "actualizar.log"}"',
+        'echo [%date% %time%] Actualizando... > "%LOG%"',
+        "set /a n=0",
+        ":esperar",  # hasta 30 s a que termine la app
+        f'"%SystemRoot%\\System32\\tasklist.exe" /fi "PID eq {pid}" /nh 2>nul | "%SystemRoot%\\System32\\find.exe" " {pid} " >nul || goto mover',
+        "set /a n+=1", "if %n% geq 30 goto mover",
+        '"%SystemRoot%\\System32\\ping.exe" 127.0.0.1 -n 2 >nul', "goto esperar",
+        ":mover", "set /a n=0",
+        ":reintentar",  # hasta 60 intentos, uno por segundo
+        f'move /y "{nuevo}" "{exe}" >nul 2>>"%LOG%" && goto listo',
+        "set /a n+=1", "if %n% geq 60 goto fallo",
+        '"%SystemRoot%\\System32\\ping.exe" 127.0.0.1 -n 2 >nul', "goto reintentar",
+        ":fallo", 'echo [%date% %time%] ERROR: no se pudo reemplazar el programa >> "%LOG%"', "goto abrir",
+        ":listo", 'echo [%date% %time%] Listo: version nueva instalada >> "%LOG%"',
+        ":abrir", f'start "" "{exe}"',
+        'del "%~f0"', ""])
+
+
 def recurso(rel: str) -> str:
     """Ruta a archivos empaquetados (la carpeta ui)."""
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -290,12 +313,15 @@ class Api:
             nuevo.unlink(missing_ok=True)
             return {"ok": False, "error": f"No se pudo descargar: {e}"}
         bat = exe.with_name("actualizar.bat")
-        bat.write_text(
-            "@echo off\r\nping 127.0.0.1 -n 3 >nul\r\n"
-            f'move /y "{nuevo}" "{exe}" >nul\r\nstart "" "{exe}"\r\ndel "%~f0"\r\n', encoding="utf-8")
+        # el .exe de un solo archivo tiene dos procesos: el lanzador (padre) sigue vivo unos segundos
+        # limpiando su carpeta temporal, y mientras tanto Windows no deja reemplazar el archivo
+        bat.write_text(script_actualizacion(nuevo, exe, os.getppid() if os.name == "nt" else os.getpid()),
+                       encoding="mbcs" if os.name == "nt" else "utf-8")
         env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
-        subprocess.Popen(["cmd", "/c", str(bat)], env=env, creationflags=0x08000008)  # DETACHED | NO_WINDOW
-        threading.Timer(0.5, lambda: os._exit(0)).start()
+        CREATE_NO_WINDOW, NEW_GROUP = 0x08000000, 0x00000200  # sin ventana negra; sobrevive al cierre de la app
+        subprocess.Popen(["cmd", "/c", str(bat)], env=env, creationflags=CREATE_NO_WINDOW | NEW_GROUP,
+                         close_fds=True, cwd=str(exe.parent))
+        threading.Timer(0.8, lambda: os._exit(0)).start()
         return {"ok": True}
 
     # ---------- productos
@@ -757,6 +783,11 @@ Volver a [[Inicio]]
 
 
 def main():
+    if getattr(sys, "frozen", False):
+        # restos de una actualización que no terminó (si el script ya no está corriendo)
+        exe = Path(sys.executable).resolve()
+        if not exe.with_name("actualizar.bat").exists():
+            exe.with_name("Inventario_nuevo.exe").unlink(missing_ok=True)
     api = Api()
     api.iniciar_servidor()
     webview.create_window(APP_NAME, url=recurso("ui/index.html"), js_api=api,
