@@ -24,6 +24,9 @@ const estado = {
   refs: [],
   qProd: "",
   qHist: "",
+  regPeriodo: "mes",
+  regFecha: null,
+  qReg: "",
   carrito: [], // {id, nombre, cantidad, precio, stock}
   fichaId: null,
   metodo: null, // método de pago elegido para la venta en curso
@@ -202,7 +205,7 @@ function irA(vista) {
 }
 
 async function refrescar() {
-  const tareas = { inicio: pintarInicio, inventario: pintarInventario, ventas: pintarVentas, reportes: pintarReportes };
+  const tareas = { inicio: pintarInicio, inventario: pintarInventario, registros: pintarRegistros, ventas: pintarVentas, reportes: pintarReportes };
   cargarListas();
   await tareas[estado.vista]();
 }
@@ -476,6 +479,67 @@ function formEntrada(p) {
     campo("nota", "Nota", "", "text", 'placeholder="Proveedor, factura…"'),
     (d) => { const r = api.entrada_stock(p.id, d.cantidad, d.costo, d.nota); r.then((x) => x.ok && aviso("Stock actualizado")); return r; },
     "Registrar");
+}
+
+// ------------------------------------------------------------------ REGISTROS (historial de mercancía)
+const MOVIMIENTO = {
+  nuevo: ["Nuevo", "mov-nuevo", "Producto registrado por primera vez"],
+  reposicion: ["Reposición", "mov-repo", "Entrada de más unidades de un producto que ya existía"],
+  ajuste: ["Ajuste", "mov-ajuste", "Salida por merma, pérdida o corrección"],
+};
+const pct = (n) => `${Math.round(n)}%`;
+const claseMargen = (m) => (m < 30 ? "margen bajo" : m < 50 ? "margen medio" : "margen alto");
+
+function fechaLarga(iso) {
+  const d = new Date(iso + "T12:00:00");
+  const ayerD = new Date(); ayerD.setDate(ayerD.getDate() - 1);
+  const ayer = `${ayerD.getFullYear()}-${String(ayerD.getMonth() + 1).padStart(2, "0")}-${String(ayerD.getDate()).padStart(2, "0")}`;
+  const txt = d.toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  return iso === hoyISO() ? `Hoy · ${txt}` : iso === ayer ? `Ayer · ${txt}` : txt[0].toUpperCase() + txt.slice(1);
+}
+
+async function pintarRegistros() {
+  estado.regFecha = estado.regFecha || hoyISO();
+  const r = await api.historial_registros(estado.regPeriodo, estado.regFecha, estado.qReg);
+  const t = r.totales;
+  $("#reg-etiqueta").textContent = r.etiqueta;
+  const k = (titulo, v, d = "") => `<div class="tarjeta"><div class="t">${titulo}</div><div class="v">${v}</div>${d ? `<div class="d">${d}</div>` : ""}</div>`;
+  $("#reg-kpis").innerHTML =
+    k("Productos nuevos", t.nuevos, `${t.reposiciones} reposiciones${t.ajustes ? ` · ${t.ajustes} ajustes` : ""}`) +
+    k("Unidades registradas", t.unidades) +
+    k("Invertido", dinero(t.inversion), "costo del proveedor") +
+    k("Valor a precio de venta", dinero(t.valor_venta)) +
+    k("Ganancia esperada", dinero(t.ganancia_esperada), `margen ${pct(t.margen_pct)}`);
+  const q = estado.qReg.trim();
+  $("#reg-dias").innerHTML = r.dias.length ? r.dias.map((d) => `
+    <div class="panel dia-reg">
+      <div class="dia-cab">
+        <b>${fechaLarga(d.fecha)}</b>
+        <span class="meta">${d.nuevos} nuevo${d.nuevos === 1 ? "" : "s"} · ${d.reposiciones} reposici${d.reposiciones === 1 ? "ón" : "ones"} · ${d.unidades} und.</span>
+        <span class="dia-tot">Invertido <b>${dinero(d.inversion)}</b> · Ganancia esperada <b>${dinero(d.ganancia_esperada)}</b>
+          <span class="${claseMargen(d.margen_pct)}">${pct(d.margen_pct)}</span></span>
+      </div>
+      <table class="tabla-reg">
+        <thead><tr><th>Hora</th><th>Producto</th><th>Movimiento</th><th class="n">Und.</th><th class="n">Costo u.</th>
+          <th class="n">Precio u.</th><th class="n">Invertido</th><th class="n">Ganancia u.</th><th class="n">Margen</th></tr></thead>
+        <tbody>${d.registros.map((f) => {
+          const [nom, cls, tip] = MOVIMIENTO[f.movimiento];
+          return `<tr class="${f.activo ? "" : "archivado"}">
+            <td class="meta">${f.fecha.slice(11, 16)}</td>
+            <td><span class="con-ico">${tipoIco(f.icono, f.tipo_producto)}<span>${resaltar(f.producto, q)}
+              <br><span class="meta"><span class="codigo">${resaltar(f.codigo, q)}</span>${f.nota && !["Stock inicial", "Entrada"].includes(f.nota) ? ` · ${esc(f.nota)}` : ""}${f.activo ? "" : " · eliminado"}</span></span></span></td>
+            <td><span class="mov ${cls}" title="${tip}">${nom}</span></td>
+            <td class="n">${f.cantidad > 0 ? "+" : ""}${f.cantidad}</td>
+            <td class="n">${dinero(f.costo_unit)}</td>
+            <td class="n">${dinero(f.precio_unit)}</td>
+            <td class="n">${f.cantidad > 0 ? dinero(f.inversion) : "—"}</td>
+            <td class="n">${dinero(f.ganancia_unit)}</td>
+            <td class="n"><span class="${claseMargen(f.margen_pct)}">${f.precio_unit ? pct(f.margen_pct) : "—"}</span></td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table>
+    </div>`).join("")
+    : `<div class="panel"><p class="vacio">${q ? "Ningún registro coincide con la búsqueda." : "No se registró mercancía en este periodo."}</p></div>`;
 }
 
 // ------------------------------------------------------------------ VENTAS
@@ -814,6 +878,15 @@ function enlazar() {
   });
 
   // reportes
+  estado.regFecha = hoyISO();
+  $("#reg-fecha").value = estado.regFecha;
+  $("#reg-fecha").onchange = (e) => { estado.regFecha = e.target.value || hoyISO(); pintarRegistros(); };
+  $$("#reg-periodos button").forEach((b) => b.addEventListener("click", () => {
+    estado.regPeriodo = b.dataset.p;
+    $$("#reg-periodos button").forEach((x) => x.classList.toggle("activo", x === b));
+    pintarRegistros();
+  }));
+  $("#buscar-reg").addEventListener("input", debounce((e) => { estado.qReg = e.target.value; pintarRegistros(); }));
   $("#fecha-ref").value = estado.fechaRef;
   $("#fecha-ref").onchange = (e) => { estado.fechaRef = e.target.value || hoyISO(); pintarReportes(); };
   $$("#periodos button").forEach((b) => b.addEventListener("click", () => {

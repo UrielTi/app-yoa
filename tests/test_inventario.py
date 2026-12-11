@@ -1,0 +1,298 @@
+"""Pruebas del backend de Inventario.
+
+Correr desde la carpeta del proyecto:
+    .venv\\Scripts\\python -m unittest discover -s tests -v
+(o con probar.bat). Cada prueba usa una base de datos nueva en una carpeta temporal,
+así que nunca toca los datos reales.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+RAIZ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(RAIZ / "src"))
+os.environ.setdefault("INVENTARIO_DATOS", tempfile.mkdtemp(prefix="inventario-pruebas-"))
+import app  # noqa: E402
+
+JPEG = b"\xff\xd8\xff\xe0" + b"0" * 100
+
+
+class Base(unittest.TestCase):
+    """Base de datos vacía y aislada para cada prueba."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="inventario-prueba-", ignore_cleanup_errors=True)
+        d = Path(self._tmp.name)
+        self._parches = [mock.patch.multiple(app, DATA_DIR=d, DB_PATH=d / "inventario.db",
+                                             FOTOS_DIR=d / "fotos", CONFIG_PATH=d / "config.json")]
+        for p in self._parches:
+            p.start()
+        self.api = app.Api()
+
+    def tearDown(self):
+        for p in self._parches:
+            p.stop()
+        self._tmp.cleanup()
+
+    # ayudas
+    def producto(self, tipo="Vidrio antiespía", refs=("A12",), costo=3000, precio=15000, stock=10, **extra):
+        r = self.api.guardar_producto({"tipo": tipo, "refs": list(refs), "costo": costo, "precio": precio,
+                                       "stock": stock, "stock_min": 2, **extra})
+        self.assertTrue(r["ok"], r)
+        return r["id"]
+
+    def prod(self, pid):
+        return next(p for p in self.api._productos_con_refs(app.conectar(), "1=1") if p["id"] == pid)
+
+    def en_fecha(self, iso):
+        """Hace que todo lo registrado dentro del bloque quede con esa fecha y hora."""
+        return mock.patch.object(app, "ahora", return_value=iso)
+
+
+# ------------------------------------------------------------------ productos
+class TestProductos(Base):
+    def test_stock_inicial_es_obligatorio_en_la_pc(self):
+        for stock in ("", "0", 0, "-2", "abc"):
+            r = self.api.guardar_producto({"tipo": "Estuche", "refs": ["G22"], "precio": 1, "stock": stock})
+            self.assertFalse(r["ok"], f"stock={stock!r} debería fallar")
+        pid = self.producto(stock="4")
+        self.assertEqual(self.prod(pid)["stock"], 4)
+
+    def test_el_celular_puede_crear_sin_stock(self):
+        r = self.api.guardar_producto({"nombre": "Cargador rápido"})  # así llega desde el celular
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.prod(r["id"])["stock"], 0)
+
+    def test_codigo_automatico_y_unico(self):
+        codigos = {self.prod(self.producto(refs=(f"A{i}",)))["codigo"] for i in range(30)}
+        self.assertEqual(len(codigos), 30)
+        self.assertTrue(all(c.startswith("VIDANT-") and c[-3:].isdigit() for c in codigos), codigos)
+
+    def test_no_permite_duplicar_tipo_con_las_mismas_referencias(self):
+        self.producto(refs=("A12", "A13"))
+        r = self.api.guardar_producto({"tipo": "vidrio ANTIESPIA", "refs": ["a13", " a12 "], "precio": 1, "stock": 1})
+        self.assertFalse(r["ok"])
+        self.assertIn("Ya existe", r["error"])
+
+    def test_ubicacion_mesa_y_vitrina(self):
+        casos = {"b2": "B2", "#1-a1": "#1-A1", "1a1": "#1-A1", " # 2 - b3": "#2-B3"}
+        pid = self.producto()
+        for escrito, guardado in casos.items():
+            p = {**self.prod(pid), "ubicacion": escrito}
+            self.assertTrue(self.api.guardar_producto(p)["ok"], escrito)
+            self.assertEqual(self.prod(pid)["ubicacion"], guardado)
+        for malo in ("#0-A1", "#1-", "12", "A"):
+            self.assertFalse(self.api.guardar_producto({**self.prod(pid), "ubicacion": malo})["ok"], malo)
+
+    def test_busqueda_sin_tildes_ni_mayusculas(self):
+        self.producto("Vidrio antiespía", ("A12",))
+        self.producto("Estuche silicón", ("G22",), ubicacion="#3-B2")
+        self.assertEqual(len(self.api.listar_productos("VIDRIO antiespia a12")), 1)
+        self.assertEqual(len(self.api.listar_productos("silicon")), 1)
+        self.assertEqual(len(self.api.listar_productos("#3")), 1)
+        self.assertEqual(self.api.listar_productos("vidrio g22"), [])
+
+    def test_icono_del_tipo(self):
+        pid = self.producto("Audífonos inalámbricos", (), icono="auricular-inalambrico")
+        self.assertEqual(self.prod(pid)["icono"], "auricular-inalambrico")
+        tid = self.prod(pid)["tipo_id"]
+        # editar el tipo sin mandar categoría conserva la que tenía
+        with app.conectar() as con:
+            con.execute("UPDATE tipos SET categoria='Audio' WHERE id=?", (tid,))
+        self.api.guardar_tipo({"id": tid, "nombre": "Audífonos TWS", "icono": "diadema-inalambrica"})
+        t = next(t for t in self.api.listar_tipos() if t["id"] == tid)
+        self.assertEqual((t["nombre"], t["icono"], t["categoria"]), ("Audífonos TWS", "diadema-inalambrica", "Audio"))
+        # un icono con caracteres raros se limpia
+        self.api.guardar_tipo({"id": tid, "nombre": "Audífonos TWS", "icono": "<script>x"})
+        self.assertEqual(next(t for t in self.api.listar_tipos() if t["id"] == tid)["icono"], "scriptx")
+
+
+# ------------------------------------------------------------------ ventas
+class TestVentas(Base):
+    def setUp(self):
+        super().setUp()
+        self.vidrio = self.producto("Vidrio", ("A12",), costo=3000, precio=15000, stock=10)
+        self.estuche = self.producto("Estuche", ("A12",), costo=5000, precio=20000, stock=5)
+        self.cargador = self.producto("Cargador", (), costo=10000, precio=25000, stock=2)
+
+    def vender(self, items, metodo="Nequi", descuento=0):
+        return self.api.registrar_venta([{"id": i, "cantidad": c} for i, c in items], "", metodo, descuento)
+
+    def test_metodo_de_pago_obligatorio(self):
+        r = self.vender([(self.vidrio, 1)], metodo="  ")
+        self.assertFalse(r["ok"])
+        self.assertEqual(self.prod(self.vidrio)["stock"], 10)
+
+    def test_pack_descuenta_el_stock_de_cada_producto(self):
+        r = self.vender([(self.vidrio, 1), (self.estuche, 1), (self.cargador, 1)], "Bancolombia")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["total"], 60000)
+        self.assertEqual([self.prod(p)["stock"] for p in (self.vidrio, self.estuche, self.cargador)], [9, 4, 1])
+        v = self.api.listar_ventas()[0]
+        self.assertEqual((v["metodo_pago"], len(v["items"])), ("Bancolombia", 3))
+
+    def test_no_vende_mas_de_lo_que_hay(self):
+        r = self.vender([(self.vidrio, 1), (self.cargador, 3)])
+        self.assertFalse(r["ok"])
+        self.assertIn("Stock insuficiente", r["error"])
+        self.assertEqual(self.prod(self.vidrio)["stock"], 10, "no debe vender a medias")
+
+    def test_descuento_por_monto(self):
+        r = self.vender([(self.vidrio, 1), (self.cargador, 1)], descuento=5000)  # 40.000 − 5.000
+        self.assertEqual(r["total"], 35000)
+        v = self.api.listar_ventas()[0]
+        self.assertEqual((v["total"], v["descuento"]), (35000, 5000))
+        t = self.api.resumen("dia")["totales"]
+        self.assertEqual((t["total"], t["descuentos"], t["ganancia"]), (35000, 5000, 35000 - 13000))
+
+    def test_descuento_invalido(self):
+        for d in (40000, 50000, -1, "abc"):
+            self.assertFalse(self.vender([(self.vidrio, 1), (self.cargador, 1)], descuento=d)["ok"], d)
+        self.assertEqual(self.prod(self.vidrio)["stock"], 10)
+
+    def test_anular_devuelve_el_stock_y_sale_del_reporte(self):
+        vid = self.vender([(self.vidrio, 2)])["id"]
+        self.assertTrue(self.api.anular_venta(vid)["ok"])
+        self.assertEqual(self.prod(self.vidrio)["stock"], 10)
+        self.assertEqual(self.api.resumen("dia")["totales"]["total"], 0)
+        self.assertFalse(self.api.anular_venta(vid)["ok"], "no se anula dos veces")
+
+    def test_reporte_por_metodo_de_pago(self):
+        self.vender([(self.vidrio, 1)], "Nequi")
+        self.vender([(self.vidrio, 2)], "Nequi")
+        self.vender([(self.estuche, 1)], "Efectivo")
+        self.vender([(self.estuche, 1)], "Daviplata")
+        por = {m["metodo"]: (m["ventas"], m["total"]) for m in self.api.resumen("dia")["por_metodo"]}
+        self.assertEqual(por, {"Nequi": (2, 45000), "Efectivo": (1, 20000), "Daviplata": (1, 20000)})
+        self.assertIn("Daviplata", self.api.metodos_pago()["otros"])
+
+    def test_comprobante_solo_jpeg_y_reemplaza_el_anterior(self):
+        vid = self.vender([(self.vidrio, 1)])["id"]
+        self.assertFalse(self.api.guardar_comprobante(vid, b"\x89PNG....")["ok"])
+        uno = self.api.guardar_comprobante(vid, JPEG)["comprobante"]
+        dos = self.api.guardar_comprobante(vid, JPEG)["comprobante"]
+        self.assertFalse((app.FOTOS_DIR / uno).exists(), "la foto anterior se borra")
+        self.assertTrue((app.FOTOS_DIR / dos).exists())
+        self.assertFalse(self.api.guardar_comprobante(9999, JPEG)["ok"])
+
+
+# ------------------------------------------------------------------ historial de registros
+class TestRegistros(Base):
+    def test_agrupa_por_dia_nuevos_y_reposiciones(self):
+        with self.en_fecha("2026-12-01T09:15:00"):
+            a = self.producto("Vidrio", ("A12",), costo=3000, precio=15000, stock=10)
+            self.producto("Estuche", ("G22",), costo=5000, precio=20000, stock=4)
+        with self.en_fecha("2026-12-03T16:40:00"):
+            self.assertTrue(self.api.entrada_stock(a, 5, 4000, "Proveedor Juan")["ok"])
+        r = self.api.historial_registros("mes", "2026-12-15")
+        self.assertEqual([d["fecha"] for d in r["dias"]], ["2026-12-03", "2026-12-01"])  # más reciente primero
+        d3, d1 = r["dias"]
+        self.assertEqual((d1["nuevos"], d1["reposiciones"], d1["unidades"]), (2, 0, 14))
+        self.assertEqual(d1["inversion"], 10 * 3000 + 4 * 5000)
+        self.assertEqual((d3["nuevos"], d3["reposiciones"], d3["unidades"]), (0, 1, 5))
+        repo = d3["registros"][0]
+        self.assertEqual((repo["movimiento"], repo["costo_unit"], repo["nota"]), ("reposicion", 4000, "Proveedor Juan"))
+        self.assertEqual(repo["ganancia_unit"], 11000)
+        self.assertAlmostEqual(repo["margen_pct"], 73.3, places=1)
+        t = r["totales"]
+        self.assertEqual((t["nuevos"], t["reposiciones"], t["unidades"]), (2, 1, 19))
+        self.assertEqual(t["inversion"], 50000 + 20000)
+        self.assertEqual(t["valor_venta"], 15 * 15000 + 4 * 20000)
+        self.assertEqual(t["ganancia_esperada"], t["valor_venta"] - t["inversion"])
+
+    def test_el_periodo_filtra_por_fechas(self):
+        with self.en_fecha("2026-11-30T10:00:00"):
+            self.producto("Vidrio", ("A12",))
+        with self.en_fecha("2026-12-01T10:00:00"):
+            self.producto("Vidrio", ("A13",))
+        self.assertEqual(self.api.historial_registros("mes", "2026-12-01")["totales"]["nuevos"], 1)
+        self.assertEqual(self.api.historial_registros("dia", "2026-11-30")["totales"]["nuevos"], 1)
+        self.assertEqual(self.api.historial_registros("anio", "2026-06-01")["totales"]["nuevos"], 2)
+        self.assertEqual(self.api.historial_registros("dia", "2026-12-02")["dias"], [])
+
+    def test_ajuste_no_cuenta_como_inversion(self):
+        with self.en_fecha("2026-12-05T10:00:00"):
+            pid = self.producto(costo=2000, precio=10000, stock=10)
+            self.api.entrada_stock(pid, -3, None, "Se partieron")
+        r = self.api.historial_registros("dia", "2026-12-05")
+        movs = sorted(f["movimiento"] for f in r["dias"][0]["registros"])
+        self.assertEqual(movs, ["ajuste", "nuevo"])
+        self.assertEqual((r["totales"]["unidades"], r["totales"]["inversion"], r["totales"]["ajustes"]), (10, 20000, 1))
+
+    def test_margen_historico_no_cambia_si_luego_sube_el_precio(self):
+        with self.en_fecha("2026-12-05T10:00:00"):
+            pid = self.producto(costo=5000, precio=10000, stock=2)
+        self.api.guardar_producto({**self.prod(pid), "precio": 20000})
+        f = self.api.historial_registros("dia", "2026-12-05")["dias"][0]["registros"][0]
+        self.assertEqual((f["precio_unit"], f["margen_pct"]), (10000, 50.0))
+
+    def test_producto_creado_sin_stock_y_producto_eliminado(self):
+        with self.en_fecha("2026-12-07T08:00:00"):
+            cel = self.api.guardar_producto({"nombre": "Cable tipo C"})["id"]  # desde el celular
+            pid = self.producto()
+        self.api.eliminar_producto(pid)
+        regs = {f["producto_id"]: f for f in self.api.historial_registros("dia", "2026-12-07")["dias"][0]["registros"]}
+        self.assertEqual((regs[cel]["movimiento"], regs[cel]["cantidad"]), ("nuevo", 0))
+        self.assertFalse(regs[pid]["activo"], "lo eliminado se conserva en el historial")
+
+    def test_busqueda_en_el_historial(self):
+        with self.en_fecha("2026-12-08T08:00:00"):
+            self.producto("Vidrio antiespía", ("A12",))
+            self.producto("Estuche", ("G22",))
+        r = self.api.historial_registros("dia", "2026-12-08", "antiespia a12")
+        self.assertEqual([f["producto"] for d in r["dias"] for f in d["registros"]], ["Vidrio antiespía · A12"])
+        self.assertEqual(r["totales"]["nuevos"], 1)
+
+    def test_entradas_antiguas_sin_precio_guardado_usan_el_precio_actual(self):
+        with self.en_fecha("2026-12-09T08:00:00"):
+            pid = self.producto(costo=1000, precio=4000, stock=1)
+        with app.conectar() as con:  # como quedaron las bases anteriores a esta versión
+            con.execute("UPDATE entradas SET precio_unit=NULL")
+        f = self.api.historial_registros("dia", "2026-12-09")["dias"][0]["registros"][0]
+        self.assertEqual((f["producto_id"], f["precio_unit"], f["margen_pct"]), (pid, 4000, 75.0))
+
+
+# ------------------------------------------------------------------ actualizador
+class TestActualizador(unittest.TestCase):
+    def test_comparar_versiones(self):
+        self.assertGreater(app._version_tuple("v1.2.1"), app._version_tuple("1.2.0"))
+        self.assertGreater(app._version_tuple("v1.10.0"), app._version_tuple("v1.9.9"))
+
+    def test_script_espera_al_proceso_y_reintenta(self):
+        s = app.script_actualizacion(Path(r"C:\A B\Inventario_nuevo.exe"), Path(r"C:\A B\Inventario.exe"), 4321)
+        self.assertIn('"PID eq 4321"', s)
+        self.assertIn(r'move /y "C:\A B\Inventario_nuevo.exe" "C:\A B\Inventario.exe"', s)
+        self.assertIn(r"%SystemRoot%\System32\find.exe", s)  # no depende del PATH
+        self.assertIn('start "" "C:\\A B\\Inventario.exe"', s)
+        self.assertIn("geq 60 goto fallo", s)
+
+    @unittest.skipUnless(os.name == "nt", "solo en Windows")
+    def test_reemplaza_el_exe_aunque_siga_bloqueado_unos_segundos(self):
+        with tempfile.TemporaryDirectory(prefix="upd prueba ", ignore_cleanup_errors=True) as tmp:
+            d = Path(tmp)
+            exe, nuevo, abierto = d / "Inventario.exe", d / "Inventario_nuevo.exe", d / "abierto.txt"
+            exe.write_bytes(b"VIEJO")
+            nuevo.write_bytes(b"NUEVO")
+            # simula el lanzador del .exe, que mantiene el archivo bloqueado 4 s después de cerrar la app
+            bloqueo = subprocess.Popen([sys.executable, "-c", f"import time; f=open(r'{exe}','rb'); time.sleep(4)"])
+            time.sleep(0.5)
+            script = app.script_actualizacion(nuevo, exe, bloqueo.pid).replace(
+                f'start "" "{exe}"', f'echo si > "{abierto}"')
+            bat = d / "actualizar.bat"
+            bat.write_text(script, encoding="mbcs")
+            proc = subprocess.Popen(["cmd", "/c", str(bat)], creationflags=0x08000000, cwd=str(d))
+            proc.wait(timeout=30)
+            bloqueo.wait(timeout=10)
+            self.assertEqual(exe.read_bytes(), b"NUEVO")
+            self.assertFalse(nuevo.exists())
+            self.assertTrue(abierto.exists(), "vuelve a abrir la app")
+            self.assertIn("Listo", (d / "actualizar.log").read_text(encoding="mbcs"))
+
+
+if __name__ == "__main__":
+    unittest.main()

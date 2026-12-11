@@ -220,6 +220,9 @@ class Api:
                 con.execute("ALTER TABLE ventas ADD COLUMN comprobante TEXT")
             if "descuento" not in vcols:
                 con.execute("ALTER TABLE ventas ADD COLUMN descuento REAL NOT NULL DEFAULT 0")
+            if "precio_unit" not in [r["name"] for r in con.execute("PRAGMA table_info(entradas)")]:
+                # precio de venta vigente al registrar (para el margen histórico); antes no se guardaba
+                con.execute("ALTER TABLE entradas ADD COLUMN precio_unit REAL")
             if "icono" not in [r["name"] for r in con.execute("PRAGMA table_info(tipos)")]:
                 con.execute("ALTER TABLE tipos ADD COLUMN icono TEXT DEFAULT ''")
             if "ubicacion" not in cols:
@@ -534,8 +537,9 @@ class Api:
         return {"ok": True}
 
     def _entrada(self, con, pid, cantidad, costo, nota):
-        con.execute("INSERT INTO entradas (producto_id, cantidad, costo_unit, nota, fecha) VALUES (?,?,?,?,?)",
-                    (pid, cantidad, costo, nota, ahora()))
+        precio = con.execute("SELECT precio FROM productos WHERE id=?", (pid,)).fetchone()["precio"]
+        con.execute("INSERT INTO entradas (producto_id, cantidad, costo_unit, precio_unit, nota, fecha) VALUES (?,?,?,?,?,?)",
+                    (pid, cantidad, costo, precio, nota, ahora()))
         con.execute("UPDATE productos SET stock = stock + ?, actualizado=? WHERE id=?",
                     (cantidad, ahora(), pid))
 
@@ -697,6 +701,66 @@ class Api:
         tot["ticket"] = round(tot["total"] / tot["ventas"], 2) if tot["ventas"] else 0
         return {"periodo": periodo, "etiqueta": etiqueta, "desde": desde, "hasta": hasta,
                 "totales": tot, "serie": serie, "top": top, "por_metodo": por_metodo}
+
+    # ---------- historial de registros (productos nuevos, reposiciones y ajustes de stock)
+    def historial_registros(self, periodo: str = "mes", ref: str | None = None, q: str = ""):
+        """Registros de mercancía agrupados por día, con inversión y márgenes.
+        Cada fila es un movimiento: «nuevo» (producto creado), «reposicion» (+stock) o «ajuste» (−stock)."""
+        desde, hasta, etiqueta, _ = rango_periodo(periodo, ref)
+        with conectar() as con:
+            prods = {p["id"]: p for p in self._productos_con_refs(con, "1=1")}
+            movs = filas(con.execute(
+                """SELECT id, producto_id, cantidad, costo_unit, precio_unit, nota, fecha FROM entradas
+                   WHERE fecha >= ? AND fecha < ? ORDER BY fecha DESC, id DESC""", (desde, hasta)))
+            con_entrada = {r[0] for r in con.execute("SELECT DISTINCT producto_id FROM entradas")}
+            primera = {r[0]: r[1] for r in con.execute("SELECT producto_id, MIN(id) FROM entradas GROUP BY producto_id")}
+        filas_ = []
+        for m in movs:
+            p = prods.get(m["producto_id"])
+            if not p:
+                continue
+            tipo = "ajuste" if m["cantidad"] < 0 else ("nuevo" if primera.get(p["id"]) == m["id"] else "reposicion")
+            filas_.append(self._fila_registro(p, m["fecha"], tipo, m["cantidad"], m["costo_unit"],
+                                              m["precio_unit"] if m["precio_unit"] is not None else p["precio"], m["nota"]))
+        # productos creados sin stock (p. ej. desde el celular): también son registros del día
+        for p in prods.values():
+            if p["id"] not in con_entrada and desde <= p["creado"] < hasta:
+                filas_.append(self._fila_registro(p, p["creado"], "nuevo", 0, p["costo"], p["precio"], "Sin stock inicial"))
+        tokens = normalizar(q).split()
+        if tokens:
+            filas_ = [f for f in filas_ if all(t in normalizar(f"{f['producto']} {f['codigo']} {f['nota']}") for t in tokens)]
+        filas_.sort(key=lambda f: (f["fecha"], f["id_mov"]), reverse=True)
+        dias = {}
+        for f in filas_:
+            dias.setdefault(f["fecha"][:10], []).append(f)
+        resumen_dias = [{"fecha": d, **self._totales_registro(fs), "registros": fs} for d, fs in dias.items()]
+        return {"periodo": periodo, "etiqueta": etiqueta, "desde": desde, "hasta": hasta,
+                "totales": self._totales_registro(filas_), "dias": resumen_dias}
+
+    _seq_registro = 0
+
+    def _fila_registro(self, p, fecha, tipo, cantidad, costo, precio, nota):
+        Api._seq_registro += 1
+        costo, precio = float(costo or 0), float(precio or 0)
+        margen = precio - costo
+        return {"id_mov": Api._seq_registro, "producto_id": p["id"], "producto": p["nombre_completo"], "tipo_producto": p["tipo"],
+                "icono": p["icono"], "codigo": p["codigo"] or "", "activo": bool(p["activo"]), "fecha": fecha, "movimiento": tipo,
+                "cantidad": cantidad, "costo_unit": costo, "precio_unit": precio, "nota": nota or "",
+                "inversion": round(costo * max(cantidad, 0), 2), "valor_venta": round(precio * max(cantidad, 0), 2),
+                "ganancia_unit": round(margen, 2), "margen_pct": round(margen / precio * 100, 1) if precio else 0.0}
+
+    @staticmethod
+    def _totales_registro(fs):
+        entran = [f for f in fs if f["cantidad"] > 0]
+        inversion = sum(f["inversion"] for f in entran)
+        valor = sum(f["valor_venta"] for f in entran)
+        return {"nuevos": sum(1 for f in fs if f["movimiento"] == "nuevo"),
+                "reposiciones": sum(1 for f in fs if f["movimiento"] == "reposicion"),
+                "ajustes": sum(1 for f in fs if f["movimiento"] == "ajuste"),
+                "unidades": sum(f["cantidad"] for f in entran),
+                "inversion": round(inversion, 2), "valor_venta": round(valor, 2),
+                "ganancia_esperada": round(valor - inversion, 2),
+                "margen_pct": round((valor - inversion) / valor * 100, 1) if valor else 0.0}
 
     def tablero(self):
         hoy = dt.date.today().isoformat()

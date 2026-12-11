@@ -1,0 +1,20 @@
+name: Pruebas
+
+# Corre las pruebas automáticas en cada cambio subido a GitHub.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  pruebas:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+      - name: Pruebas
+        run: python -X utf8 -m unittest discover -s tests -v

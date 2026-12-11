@@ -342,3 +342,29 @@ svg.ico.tipo.grande { width: 26px; height: 26px; margin: 0; }
 td.acc { white-space: nowrap; }
 
 [hidden] { display: none !important; }
+
+/* registros: historial de mercancía */
+.dia-reg { padding: 0; overflow: hidden; margin-bottom: 14px; }
+.dia-cab { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; padding: 14px 18px; border-bottom: 1px solid var(--borde); }
+.dia-cab .dia-tot { margin-left: auto; font-size: 13px; color: var(--texto-2); }
+.dia-cab .dia-tot b { color: var(--texto); font-variant-numeric: tabular-nums; }
+.tabla-reg th:first-child, .tabla-reg td:first-child { padding-left: 18px; width: 56px; }
+.tabla-reg td { vertical-align: middle; }
+.tabla-reg tr.archivado { opacity: .55; }
+.mov { display: inline-block; padding: 1px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.mov-nuevo { background: rgba(37,125,224,.14); color: var(--acento); }
+.mov-repo { background: rgba(30,160,90,.14); color: #1e9d5a; }
+.mov-ajuste { background: rgba(232,113,10,.14); color: #e8710a; }
+.margen { font-weight: 650; font-variant-numeric: tabular-nums; }
+.margen.bajo { color: #d33; }
+.margen.medio { color: #e8710a; }
+.margen.alto { color: #1e9d5a; }
+:root[data-theme="dark"] .mov-repo, :root[data-theme="dark"] .margen.alto { color: #3ccf82; }
+:root[data-theme="dark"] .mov-ajuste, :root[data-theme="dark"] .margen.medio { color: #ff9a3c; }
+:root[data-theme="dark"] .margen.bajo { color: #ff6b6b; }
+#v-registros header { flex-wrap: wrap; }
+#v-registros header .segmentado { flex: none; }
+#v-registros #buscar-reg { flex: 1 1 220px; }
+#reg-kpis { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.tabla-reg td:first-child { white-space: nowrap; }
+.tabla-reg th { white-space: nowrap; }
