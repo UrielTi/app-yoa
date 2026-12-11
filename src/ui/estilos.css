@@ -379,3 +379,13 @@ td.acc { white-space: nowrap; }
   background: currentColor; animation: latido 1.2s ease-in-out infinite; }
 @keyframes latido { 50% { opacity: .25; } }
 #modal .acciones { flex-wrap: wrap; }
+
+/* Fotos de productos: vista previa al pasar el mouse y visor */
+img.thumb { cursor: zoom-in; }
+#foto-hover { position: fixed; z-index: 50; pointer-events: none; padding: 4px; border-radius: 12px;
+  background: var(--superficie); border: 1px solid var(--borde); box-shadow: 0 12px 32px rgba(0,0,0,.35); }
+#foto-hover img { display: block; width: 260px; height: 260px; object-fit: cover; border-radius: 9px; }
+#modal-imagen { width: auto; max-width: 94vw; padding: 10px; cursor: zoom-out; }
+#img-grande { display: block; max-width: 90vw; max-height: 80vh; border-radius: 10px; margin: 0 auto; }
+#img-titulo { margin: 10px 4px 2px; text-align: center; font-weight: 600; }
+#img-titulo:empty { display: none; }

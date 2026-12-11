@@ -72,7 +72,7 @@ function resaltar(texto, q) {
 }
 
 const fotoHTML = (p) => p.foto && estado.movil?.ok
-  ? `<img class="thumb" src="${estado.movil.base}/fotos/${p.foto}?t=${estado.movil.token}" alt="">`
+  ? `<img class="thumb" src="${estado.movil.base}/fotos/${p.foto}?t=${estado.movil.token}" alt="${esc((p.tipo || p.nombre || "") + (p.refs?.length ? " · " + p.refs.join(", ") : ""))}">`
   : '<div class="thumb vacia"></div>';
 
 const dispHTML = (p) => p.stock <= 0 ? `<span class="disp no">Agotado</span>`
@@ -937,6 +937,33 @@ function enlazar() {
 
 // ------------------------------------------------------------------ celular, reactividad y actualizaciones
 function enlazarExtras() {
+  // Fotos de productos: vista previa grande al pasar el mouse y visor al hacer clic
+  const prev = $("#foto-hover"), prevImg = prev.querySelector("img");
+  const ubicar = (e) => {
+    const w = prev.offsetWidth, h = prev.offsetHeight, m = 18;
+    let x = e.clientX + m, y = e.clientY - h / 2;
+    if (x + w > innerWidth - 8) x = e.clientX - w - m;
+    y = Math.max(8, Math.min(y, innerHeight - h - 8));
+    prev.style.left = x + "px"; prev.style.top = y + "px";
+  };
+  document.addEventListener("mouseover", (e) => {
+    const t = e.target.closest?.("img.thumb");
+    if (!t || document.querySelector("dialog[open]")) return;
+    prevImg.src = t.src; prev.hidden = false; ubicar(e);
+  });
+  document.addEventListener("mousemove", (e) => { if (!prev.hidden) ubicar(e); });
+  document.addEventListener("mouseout", (e) => { if (e.target.closest?.("img.thumb")) prev.hidden = true; });
+  document.addEventListener("click", (e) => {
+    const t = e.target.closest?.("img.thumb");
+    if (!t) return;
+    e.preventDefault(); e.stopPropagation(); // que no abra la fila/ficha debajo
+    prev.hidden = true;
+    $("#img-grande").src = t.src;
+    $("#img-titulo").textContent = t.alt || "";
+    $("#modal-imagen").showModal();
+  }, true);
+  $("#modal-imagen").addEventListener("click", () => $("#modal-imagen").close());
+
   $("#abrir-movil").onclick = async () => {
     const m = estado.movil || (estado.movil = await api.info_movil());
     if (!m.ok) return aviso(m.error, true);
