@@ -159,6 +159,7 @@
     <p class="error" id="modal-error"></p>
     <div class="acciones">
       <button value="cancelar" formnovalidate>Cancelar</button>
+      <button value="foto" id="modal-foto-btn" data-ico="camera" hidden>Registrar y tomar foto</button>
       <button class="primario" value="ok" id="modal-ok">Guardar</button>
     </div>
   </form>
@@ -181,6 +182,19 @@
   <p>Si quieres guardar la captura de la transferencia, <b>abre la app en el celular</b> (pestaña 🧾 Ventas) <b>o escanea el QR</b>. Es opcional.</p>
   <div id="foto-qr" hidden><div class="qr"></div><p class="meta url"></p><p class="meta">Mismo Wi-Fi que esta PC → pestaña 🧾 Ventas → 📷 Tomar foto.</p></div>
   <div class="acciones"><button id="foto-ver-qr" data-ico="smartphone">Mostrar QR</button><button class="primario" id="foto-cerrar">Listo</button></div>
+</dialog>
+<dialog id="modal-qr-prod">
+  <h2 id="qrp-titulo">Toma la foto con el celular</h2>
+  <p class="meta" id="qrp-sub"></p>
+  <div class="qr" id="qrp-qr"></div>
+  <ol class="pasos">
+    <li>El celular debe estar en el <b>mismo Wi-Fi</b> que esta PC.</li>
+    <li><b>Escanea el código</b> con la cámara: se abre directo este producto.</li>
+    <li>Toca <b>Tomar foto</b> y luego <b>Enviar a la PC</b>.</li>
+  </ol>
+  <p class="meta url" id="qrp-url"></p>
+  <p class="espera" id="qrp-espera">Esperando la foto… esta ventana se cierra sola cuando llegue.</p>
+  <div class="acciones"><button class="primario" id="qrp-cerrar">Después</button></div>
 </dialog>
 <div id="aviso"></div>
 <datalist id="lista-refs"></datalist>

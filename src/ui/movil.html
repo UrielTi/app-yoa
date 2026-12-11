@@ -254,8 +254,22 @@ $("#enviar").onclick = async () => {
   finally { $("#enviar").disabled = false; }
 };
 
+// QR de "Registrar y tomar foto" en la PC: trae ?p=<id> y abre directo la foto de ese producto
+async function abrirDesdeQR() {
+  const pid = +new URLSearchParams(location.search).get("p");
+  if (!pid) return;
+  history.replaceState(null, "", location.pathname + "?t=" + encodeURIComponent(token)); // recargar no la vuelve a abrir
+  try {
+    const ps = await (await fetch("/api/productos?q=", { headers: H })).json();
+    const p = ps.find((x) => x.id === pid);
+    if (!p) return aviso("Ese producto ya no está en el inventario", true);
+    abrirToma({ modo: "producto", id: p.id, nombre: (p.tipo || p.nombre) + (p.refs?.length ? " · " + p.refs.join(", ") : "") });
+  } catch { aviso("Sin conexión con la PC. ¿Mismo Wi-Fi?", true); }
+}
+
 cargar();
 cargarVentas();
+abrirDesdeQR();
 </script>
 </body>
 </html>

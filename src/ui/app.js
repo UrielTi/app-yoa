@@ -396,18 +396,22 @@ async function pintarInventario() {
   $("#prod-vacio").textContent = q ? `Sin resultados para «${q}».` : "Aún no hay productos. Crea un tipo (ej.: Vidrio antiespía) y luego sus productos.";
 }
 
-function modal(titulo, camposHTML, onOk, textoOk = "Guardar") {
+function modal(titulo, camposHTML, onOk, textoOk = "Guardar", opciones = {}) {
   const dlg = $("#modal");
   $("#modal-titulo").textContent = titulo;
   $("#modal-campos").innerHTML = camposHTML;
   $("#modal-error").textContent = "";
   $("#modal-ok").textContent = textoOk;
+  const fotoBtn = $("#modal-foto-btn");
+  fotoBtn.hidden = !opciones.textoFoto;
+  fotoBtn.lastChild.textContent = opciones.textoFoto || "";
   const form = $("#form-modal");
   form.onsubmit = async (e) => {
-    if (e.submitter?.value !== "ok") return;
+    const accion = e.submitter?.value;
+    if (accion !== "ok" && accion !== "foto") return;
     e.preventDefault();
     const datos = Object.fromEntries(new FormData(form));
-    const r = await onOk(datos);
+    const r = await onOk(datos, accion);
     if (r && !r.ok) { $("#modal-error").textContent = r.error; return; }
     dlg.close();
     refrescar();
@@ -434,7 +438,7 @@ function formProducto(p = {}, alGuardar) {
     `<div class="campo"><label>Código (automático)</label><input value="${esc(p.codigo || "Se genera al guardar")}" disabled></div>` +
     `<div class="campos2">${campo("costo", "Costo unitario (proveedor)", p.costo ?? "", "number", 'step="any" min="0"')}${campo("precio", "Precio de venta", p.precio ?? "", "number", 'step="any" min="0"')}</div>` +
     `<div class="campos2">${nuevo ? campo("stock", "Stock inicial *", p.stock || "", "number", 'step="1" min="1" required placeholder="¿Cuántas hay?"') : ""}${campo("stock_min", "Alerta de stock mínimo", p.stock_min ?? 0, "number", 'step="1" min="0"')}</div>`,
-    (d) => {
+    (d, accion) => {
       const pend = editor.pendiente(); // referencia escrita sin pulsar Enter
       if (pend && !refs.some((r) => norm(r) === norm(pend))) refs.push(pend);
       const vit = String(d.vitrina || "").trim(), pos = String(d.ubicacion || "").trim();
@@ -444,9 +448,15 @@ function formProducto(p = {}, alGuardar) {
       if (nuevo && !(parseInt(d.stock, 10) >= 1)) return Promise.resolve({ ok: false, error: "Escribe cuántas unidades hay (stock inicial)" });
       d.icono = icono.valor;
       const r = api.guardar_producto({ ...d, refs, id: p.id });
-      r.then((x) => { if (x.ok) { aviso(nuevo ? "Producto creado" : "Producto actualizado"); alGuardar?.(x); } });
+      r.then((x) => {
+        if (!x.ok) return;
+        aviso(nuevo ? "Producto creado" : "Producto actualizado");
+        alGuardar?.(x);
+        // después de cerrar el formulario: QR que abre este producto en el celular
+        if (accion === "foto") setTimeout(() => pedirFotoProducto(x.id, nombreConRefs(d.tipo, refs)), 0);
+      });
       return r;
-    });
+    }, "Guardar", { textoFoto: nuevo ? "Registrar y tomar foto" : "Guardar y tomar foto" });
   const editor = chipEditor($("#form-refs"), refs);
   // icono del tipo: el que ya tiene; si no, uno sugerido por el nombre hasta que elijas otro
   const tipoInp = $("#form-modal [name=tipo]");
@@ -458,6 +468,20 @@ function formProducto(p = {}, alGuardar) {
     const t = delTipo(tipoInp.value);
     icono.poner(t?.icono || iconoSugerido(tipoInp.value));
   });
+}
+
+const nombreConRefs = (tipo, refs) => (refs.length ? `${tipo} · ${refs.join(", ")}` : tipo);
+
+/* QR que abre en el celular la cámara para ESTE producto; se cierra solo al llegar la foto. */
+async function pedirFotoProducto(pid, nombre) {
+  const m = await api.info_movil(pid);
+  if (!m.ok) return aviso(m.error, true);
+  estado.esperandoFoto = pid;
+  $("#qrp-titulo").textContent = "Toma la foto con el celular";
+  $("#qrp-sub").textContent = nombre;
+  $("#qrp-qr").innerHTML = m.qr;
+  $("#qrp-url").textContent = m.url;
+  $("#modal-qr-prod").showModal();
 }
 
 function formTipo(t = {}) {
@@ -926,6 +950,7 @@ function enlazarExtras() {
     if (await mostrarQR($("#foto-qr"))) { $("#foto-qr").hidden = false; $("#foto-ver-qr").hidden = true; }
   };
   $("#foto-cerrar").onclick = () => $("#modal-foto").close();
+  $("#qrp-cerrar").onclick = () => { $("#modal-qr-prod").close(); estado.esperandoFoto = null; };
   $("#actualizar-hist").onclick = async () => {
     const b = $("#actualizar-hist");
     b.classList.add("girando");
@@ -939,8 +964,12 @@ function enlazarExtras() {
   setInterval(async () => {
     const n = await api.ping();
     if (ultimo !== null && n !== ultimo) {
-      if (document.querySelector("dialog[open]:not(#modal-foto)")) return; // se aplica al cerrar la ventana
+      if (document.querySelector("dialog[open]:not(#modal-foto):not(#modal-qr-prod)")) return; // se aplica al cerrar la ventana
       refrescar();
+      if ($("#modal-qr-prod").open) {
+        const llego = estado.esperandoFoto && (await api.listar_productos("")).find((p) => p.id === estado.esperandoFoto)?.foto;
+        if (llego) { $("#modal-qr-prod").close(); estado.esperandoFoto = null; aviso("Foto recibida"); ultimo = n; return; }
+      }
       aviso("Cambios recibidos del celular");
       if ($("#modal-foto").open) $("#modal-foto").close();
     }

@@ -97,6 +97,16 @@ class TestProductos(Base):
         self.assertEqual(len(self.api.listar_productos("#3")), 1)
         self.assertEqual(self.api.listar_productos("vidrio g22"), [])
 
+    def test_qr_que_abre_directo_el_producto(self):
+        pid = self.producto()
+        self.assertFalse(self.api.info_movil(pid)["ok"], "sin servidor no hay QR")
+        self.api.puerto = 8765
+        general, del_producto = self.api.info_movil(), self.api.info_movil(pid)
+        self.assertNotIn("&p=", general["url"])
+        self.assertTrue(del_producto["url"].endswith(f"/m?t={self.api.token}&p={pid}"), del_producto["url"])
+        self.assertIn("<svg", del_producto["qr"])
+        self.assertNotEqual(general["qr"], del_producto["qr"])
+
     def test_icono_del_tipo(self):
         pid = self.producto("Audífonos inalámbricos", (), icono="auricular-inalambrico")
         self.assertEqual(self.prod(pid)["icono"], "auricular-inalambrico")

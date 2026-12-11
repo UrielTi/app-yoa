@@ -255,10 +255,13 @@ class Api:
     def ping(self):
         return self.cambios
 
-    def info_movil(self):
+    def info_movil(self, pid: int | None = None):
+        """QR para abrir la página del celular. Con `pid`, el QR abre directo la foto de ese producto."""
         if not self.puerto:
             return {"ok": False, "error": "No se pudo abrir el servidor (puertos ocupados)"}
         url = f"http://{servidor.ip_local()}:{self.puerto}/m?t={self.token}"
+        if pid:
+            url += f"&p={int(pid)}"
         qr = segno.make(url, error="m").svg_inline(scale=5, border=2, dark="#000000", light="#ffffff")
         return {"ok": True, "url": url, "qr": qr,
                 "base": f"http://127.0.0.1:{self.puerto}", "token": self.token}

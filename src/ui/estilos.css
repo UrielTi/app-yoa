@@ -368,3 +368,14 @@ td.acc { white-space: nowrap; }
 #reg-kpis { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 .tabla-reg td:first-child { white-space: nowrap; }
 .tabla-reg th { white-space: nowrap; }
+
+/* QR para tomar la foto del producto recién registrado */
+#modal-qr-prod { max-width: 420px; }
+#qrp-qr { display: flex; justify-content: center; margin: 10px 0; }
+#qrp-qr svg { width: 220px; height: 220px; background: #fff; padding: 8px; border-radius: 10px; }
+#qrp-sub { font-size: 14px; color: var(--texto); font-weight: 600; margin: 2px 0 0; }
+.espera { font-size: 13px; color: var(--acento); }
+.espera::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%;
+  background: currentColor; animation: latido 1.2s ease-in-out infinite; }
+@keyframes latido { 50% { opacity: .25; } }
+#modal .acciones { flex-wrap: wrap; }
