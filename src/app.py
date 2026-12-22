@@ -20,6 +20,7 @@ from pathlib import Path
 import segno
 import webview
 
+import corrector
 import servidor
 
 APP_NAME = "Inventario"
@@ -287,6 +288,10 @@ class Api:
                 con.execute("UPDATE productos SET codigo=? WHERE id=?", (self._nuevo_codigo(con, p["nombre"]), p["id"]))
         with conectar_rapido() as rc:
             rc.executescript(ESQUEMA_RAPIDO)
+            rcols = [r["name"] for r in rc.execute("PRAGMA table_info(productos)")]
+            if "tipo" not in rcols:   # lo que detecta el corrector, para pasarlo fácil al inventario
+                rc.execute("ALTER TABLE productos ADD COLUMN tipo TEXT")
+                rc.execute("ALTER TABLE productos ADD COLUMN refs TEXT")
         FOTOS_DIR.mkdir(parents=True, exist_ok=True)
         self.cambios = 0          # sube cada vez que el celular cambia algo; la UI lo consulta
         self.cambios_ventas = 0   # sube con cada venta nueva o anulada; el celular lo consulta
@@ -841,6 +846,11 @@ class Api:
         out = []
         for r in filas(rc.execute(f"SELECT * FROM productos WHERE {where} ORDER BY nombre COLLATE NOCASE", args)):
             v = vend.get(r["id"], {})
+            if r.get("tipo") is None:          # registrados antes del corrector
+                it = self._interpretar(r["nombre"], con)
+                r["tipo"], r["refs"] = it["tipo"] or r["nombre"], it["refs"]
+            else:
+                r["refs"] = json.loads(r["refs"] or "[]")
             pp = principal.get(r["principal_id"]) if r["principal_id"] else None
             out.append({**r, "origen": "rapido", "vendidos": v.get("unidades") or 0, "ingresos": round(v.get("ingresos") or 0, 2),
                         "pendientes": v.get("pendientes") or 0, "ventas_pendientes": v.get("ventas_pendientes") or 0,
@@ -848,24 +858,53 @@ class Api:
                         "principal": pp["nombre_completo"] if pp else None, "principal_codigo": pp["codigo"] if pp else None})
         return out
 
+    def _interpretar(self, texto, con=None):
+        """Corrector con lo que ya existe en el inventario (tipos y referencias tal como están escritos)."""
+        def con_datos(c):
+            tipos = [r[0] for r in c.execute("SELECT nombre FROM tipos")]
+            refs = [r[0] for r in c.execute("SELECT nombre FROM referencias")]
+            return corrector.interpretar(texto, tipos, refs)
+        if con is not None:
+            return con_datos(con)
+        with conectar() as c:
+            return con_datos(c)
+
+    def rapido_interpretar(self, texto: str):
+        """Vista previa del corrector mientras se escribe."""
+        return self._interpretar(texto)
+
     def rapido_productos(self, q: str = "", incluir_principal: bool = True):
-        """Productos rápidos y, para vender, los del inventario principal (que no estén ya enlazados)."""
+        """Productos rápidos y, para vender, los del inventario principal (que no estén ya enlazados).
+        La búsqueda también entiende errores: «samsum» encuentra «Samsung»."""
         tokens = normalizar(q).split()
-        ok = lambda texto: all(t in normalizar(texto) for t in tokens)
+        corregido = normalizar(self._interpretar(q)["nombre"]).replace("/", " ").split() if tokens else []
+        ok = lambda texto: (all(t in normalizar(texto) for t in tokens) or
+                            (corregido and all(t in normalizar(texto) for t in corregido)))
         with conectar_rapido() as rc, conectar() as con:
             rapidos = [r for r in self._r_productos(rc, con) if ok(r["nombre"])]
             principal = []
             if incluir_principal:
                 enlazados = {r[0] for r in rc.execute("SELECT principal_id FROM productos WHERE principal_id IS NOT NULL")}
+                vistos = {}
+                for consulta in [q] + ([" ".join(corregido)] if corregido else []):
+                    for p in self.listar_productos(consulta):
+                        vistos.setdefault(p["id"], p)
                 principal = [{"origen": "principal", "id": p["id"], "nombre": p["nombre_completo"], "precio": p["precio"],
                               "stock": p["stock"], "icono": p["icono"], "codigo": p["codigo"] or ""}
-                             for p in self.listar_productos(q) if p["id"] not in enlazados]
+                             for p in vistos.values() if p["id"] not in enlazados]
         return {"rapidos": rapidos, "principal": principal}
 
     def rapido_guardar_producto(self, p: dict):
+        """Guarda con el nombre corregido («estuche silicon a15» → «Estuche Silicon A15») y el tipo y las
+        referencias que detecta el corrector. Con literal=True se guarda tal cual se escribió."""
         nombre = " ".join(str(p.get("nombre") or "").split())
         if not nombre:
             return {"ok": False, "error": "Escribe el nombre del producto"}
+        if p.get("literal"):
+            tipo, refs, correcciones = nombre, [], []
+        else:
+            it = self._interpretar(nombre)
+            nombre, tipo, refs, correcciones = it["nombre"] or nombre, it["tipo"] or it["nombre"] or nombre, it["refs"], it["correcciones"]
         try:
             precio = round(float(p.get("precio") or 0), 2)
         except (TypeError, ValueError):
@@ -877,12 +916,14 @@ class Api:
             for r in rc.execute("SELECT id, nombre FROM productos WHERE activo = 1 AND id != ?", (rid,)):
                 if normalizar(r["nombre"]) == normalizar(nombre):
                     return {"ok": False, "error": f"Ya está registrado «{r['nombre']}»"}
+            refs_json = json.dumps(refs, ensure_ascii=False)
             if rid:
-                rc.execute("UPDATE productos SET nombre=?, precio=?, actualizado=? WHERE id=?", (nombre, precio, ahora(), rid))
+                rc.execute("UPDATE productos SET nombre=?, precio=?, tipo=?, refs=?, actualizado=? WHERE id=?",
+                           (nombre, precio, tipo, refs_json, ahora(), rid))
             else:
-                rid = rc.execute("INSERT INTO productos (nombre, precio, creado, actualizado) VALUES (?,?,?,?)",
-                                 (nombre, precio, ahora(), ahora())).lastrowid
-        return {"ok": True, "id": rid}
+                rid = rc.execute("INSERT INTO productos (nombre, precio, tipo, refs, creado, actualizado) VALUES (?,?,?,?,?,?)",
+                                 (nombre, precio, tipo, refs_json, ahora(), ahora())).lastrowid
+        return {"ok": True, "id": rid, "nombre": nombre, "tipo": tipo, "refs": refs, "correcciones": correcciones}
 
     def rapido_eliminar_producto(self, rid: int):
         with conectar_rapido() as rc:
@@ -1021,11 +1062,13 @@ class Api:
             prods = self._r_productos(rc, con, "activo = 1 AND creado >= ? AND creado < ?" +
                                       ("" if incluir_extraidos else " AND principal_id IS NULL"), (d, h))
             principal = self._productos_con_refs(con)
-        por_nombre = {}
+        clave = lambda tipo, refs: (normalizar(" ".join(str(tipo).split())), tuple(sorted(normalizar(" ".join(str(x).split())) for x in refs)))
+        por_clave, por_nombre = {}, {}
         for p in principal:
+            por_clave.setdefault(clave(p["tipo"], p["refs"]), p["id"])
             por_nombre.setdefault(normalizar(p["nombre_completo"]), p["id"])
-        for r in prods:
-            r["sugerido"] = por_nombre.get(normalizar(r["nombre"]))  # mismo nombre que uno del inventario → unirlo
+        for r in prods:  # mismo tipo y referencias (o mismo nombre) que uno del inventario → sumarlo a ese
+            r["sugerido"] = por_clave.get(clave(r["tipo"], r["refs"])) or por_nombre.get(normalizar(r["nombre"]))
         return {"productos": prods, "desde": d, "hasta": (dt.date.fromisoformat(h) - dt.timedelta(days=1)).isoformat()}
 
     def extraer_productos(self, lista: list):

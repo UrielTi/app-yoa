@@ -472,3 +472,11 @@ input.falta, select.falta { border-color: var(--peligro); box-shadow: 0 0 0 2px 
 label.ext-todo { justify-content: flex-start; }
 .ext-campos select { width: 100%; padding: 8px 10px; border: 1px solid var(--borde); border-radius: 8px; background: var(--superficie); color: var(--texto); font: inherit; }
 header button { white-space: nowrap; }
+
+/* corrector de nombres (Rápido) */
+.r-prev { border: 1px solid var(--borde); border-left: 3px solid var(--acento); border-radius: 8px; padding: 8px 12px; font-size: 13px; display: grid; gap: 5px; }
+.r-prev-nombre { font-size: 15px; }
+.r-prev-det { display: flex; flex-wrap: wrap; gap: 6px; }
+.r-prev .meta { margin: 0; }
+.r-prev button.link { justify-self: start; padding: 0; font-size: 12px; }
+.r-prev .chip { border-radius: 8px; padding: 2px 8px; }

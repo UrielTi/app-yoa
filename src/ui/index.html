@@ -180,14 +180,15 @@
           <div class="panel">
             <h2>Registrar producto rápido</h2>
             <form id="r-form-reg" class="r-reg" autocomplete="off">
-              <input id="r-reg-nombre" placeholder="Nombre. Ej.: Estuche iPhone 15 negro">
+              <input id="r-reg-nombre" placeholder="Nombre. Ej.: estuche silicon a15, blindado iphone 13 14">
+              <div class="r-prev" id="r-reg-prev" hidden></div>
               <input id="r-reg-precio" type="number" min="1" step="any" placeholder="Precio de venta $">
               <div class="r-reg-acc">
                 <button type="submit" value="registrar" data-ico="plus">Registrar</button>
                 <button type="submit" value="vender" class="primario" data-ico="shopping-cart">Registrar y vender</button>
               </div>
             </form>
-            <p class="meta">Solo nombre y precio. El costo y las cantidades se ponen después, al pasarlo al inventario principal.</p>
+            <p class="meta">Solo nombre y precio: escríbelo como salga, se corrige solo y detecta el tipo y las referencias a las que sirve. El costo y las cantidades se ponen después, al pasarlo al inventario principal.</p>
           </div>
           <div class="panel"><h2>Ventas de hoy <span class="sub-h2" id="r-hoy-total"></span></h2><ul class="lista historial" id="r-hoy"></ul></div>
         </div>

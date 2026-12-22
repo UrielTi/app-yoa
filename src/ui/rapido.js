@@ -8,6 +8,7 @@ const R = {
   tab: "inicio", carrito: [], metodo: null, sug: [], sel: 0, qInv: "",
   regPeriodo: "mes", regFecha: null, metPeriodo: "dia", metFecha: null,
   ext: {}, // valores escritos en la ventana de extraer (se conservan al cambiar las fechas)
+  literal: false, // «Dejar como lo escribí»: no aplicar el corrector
 };
 const pl = (n, uno, varios = uno + "s") => `${n} ${n === 1 ? uno : varios}`;
 const hora = (iso) => iso.slice(11, 16);
@@ -135,15 +136,44 @@ async function rCobrar() {
 }
 
 async function rRegistrar(vender) {
-  const nombre = $("#r-reg-nombre").value.trim(), precio = numero($("#r-reg-precio").value);
-  if (!nombre) { $("#r-reg-nombre").focus(); return aviso("Escribe el nombre del producto", true); }
+  const escrito = $("#r-reg-nombre").value.trim(), precio = numero($("#r-reg-precio").value);
+  if (!escrito) { $("#r-reg-nombre").focus(); return aviso("Escribe el nombre del producto", true); }
   if (!(precio > 0)) { $("#r-reg-precio").focus(); return aviso("Escribe el precio de venta", true); }
-  const r = await api.rapido_guardar_producto({ nombre, precio });
+  const r = await api.rapido_guardar_producto({ nombre: escrito, precio, literal: R.literal });
   if (!r.ok) return aviso(r.error, true);
+  const nombre = r.nombre || escrito;
   $("#r-reg-nombre").value = "";
   $("#r-reg-precio").value = "";
+  R.literal = false;
+  rPrevia();
   if (vender) { rAgregar({ origen: "rapido", id: r.id, nombre, precio }); aviso(`«${nombre}» registrado y agregado a la venta`); }
   else { aviso(`«${nombre}» registrado en Rápido`); rBuscar(); $("#r-reg-nombre").focus(); }
+}
+
+/* Vista previa del corrector: cómo va a quedar, el tipo y las referencias que detectó. */
+const refsTexto = (refs) => refs.length > 1 ? `Sirve para ${refs.length} referencias: <b>${refs.map(esc).join("</b> · <b>")}</b>` : `Sirve para: <b>${esc(refs[0])}</b>`;
+async function rPrevia() {
+  const caja = $("#r-reg-prev"), texto = $("#r-reg-nombre").value.trim();
+  if (!texto) { caja.hidden = true; return; }
+  if (R.literal) {
+    caja.innerHTML = `<div>Se registrará tal cual: <b>${esc(texto)}</b></div><button type="button" class="link" data-corregir>Corregir automáticamente</button>`;
+    caja.hidden = false;
+    return;
+  }
+  const it = await api.rapido_interpretar(texto);
+  if ($("#r-reg-nombre").value.trim() !== texto) return; // ya escribieron otra cosa
+  const igual = it.nombre === texto;
+  caja.innerHTML = `
+    <div>${igual ? "Se registrará como" : "Se corrige a"} <b class="r-prev-nombre">${esc(it.nombre)}</b></div>
+    <div class="r-prev-det">
+      ${it.tipo ? `<span class="chip">Tipo: ${esc(it.tipo)}</span>` : ""}
+      ${it.refs.length ? `<span class="chip vendido">${refsTexto(it.refs)}</span>` : '<span class="meta">Sin referencia de celular</span>'}
+    </div>
+    ${it.correcciones.length || it.agregado ? `<div class="meta">${[
+      ...it.correcciones.map(([de, a]) => `<s>${esc(de)}</s> → ${esc(a)}`),
+      it.agregado ? `se agregó «${esc(it.agregado)}»` : ""].filter(Boolean).join(" · ")}</div>` : ""}
+    ${igual ? "" : '<button type="button" class="link" data-literal>Dejar como lo escribí</button>'}`;
+  caja.hidden = false;
 }
 
 function rVentaHTML(v, conFecha = false) {
@@ -168,7 +198,9 @@ async function rInventario() {
     <table class="tabla-r">
       <thead><tr><th>Producto</th><th class="n">Precio</th><th class="n">Vendidos</th><th class="n">Vendido $</th><th>Estado</th><th></th></tr></thead>
       <tbody>${ps.map((p) => `<tr>
-        <td><b>${resaltar(p.nombre, q)}</b><div class="meta">Registrado ${fechaCorta(p.creado)}${p.ultima_venta ? ` · última venta ${fechaCorta(p.ultima_venta)}` : ""}</div></td>
+        <td><b>${resaltar(p.nombre, q)}</b>
+          <div class="meta">Tipo: ${esc(p.tipo)}${p.refs.length ? ` · sirve para ${p.refs.map(esc).join(", ")}` : ""}</div>
+          <div class="meta">Registrado ${fechaCorta(p.creado)}${p.ultima_venta ? ` · última venta ${fechaCorta(p.ultima_venta)}` : ""}</div></td>
         <td class="n">${dinero(p.precio)}</td>
         <td class="n">${p.vendidos}</td>
         <td class="n">${dinero(p.ingresos)}</td>
@@ -186,8 +218,9 @@ function rFormProducto(p = {}) {
   modal(p.id ? "Editar producto rápido" : "Nuevo producto rápido",
     campo("nombre", "Nombre *", p.nombre || "", "text", 'required autocomplete="off" placeholder="Ej.: Estuche iPhone 15 negro"') +
     campo("precio", "Precio de venta *", p.precio || "", "number", 'required min="1" step="any"') +
-    `<p class="meta">En Rápido no se ponen costo, cantidad ni ubicación: eso se completa al pasarlo al inventario principal.</p>`,
-    (d) => api.rapido_guardar_producto({ id: p.id, nombre: d.nombre, precio: numero(d.precio) }));
+    `<label class="chk"><input type="checkbox" name="literal"> Guardar tal cual lo escribí (sin corregir)</label>
+     <p class="meta">Al guardar se corrige el nombre y se detectan el tipo y las referencias. En Rápido no se ponen costo, cantidad ni ubicación.</p>`,
+    (d) => api.rapido_guardar_producto({ id: p.id, nombre: d.nombre, precio: numero(d.precio), literal: !!d.literal }));
 }
 
 /* ---------------------------------------------------------------- REGISTRO RÁPIDO: bitácora por día */
@@ -269,7 +302,7 @@ async function pintarExtraerProductos() {
     if (p.extraido) return `<div class="ext-item hecho"><div class="ext-cab"><span class="chk-vacio"></span><b>${esc(p.nombre)}</b>
       <span class="meta">${dinero(p.precio)} · registrado ${fechaCorta(p.creado)}</span>
       <span class="chip ok">Ya en inventario: ${esc(p.principal || "")}</span></div></div>`;
-    const v = R.ext[p.id] ||= { marcado: true, destino: p.sugerido ? String(p.sugerido) : "", tipo: p.nombre, refs: "", precio: p.precio, costo: "", disp: "" };
+    const v = R.ext[p.id] ||= { marcado: true, destino: p.sugerido ? String(p.sugerido) : "", tipo: p.tipo || p.nombre, refs: (p.refs || []).join(", "), precio: p.precio, costo: "", disp: "" };
     return `<div class="ext-item ${v.marcado ? "" : "apagado"}" data-id="${p.id}">
       <label class="ext-cab"><input type="checkbox" class="ext-chk" ${v.marcado ? "checked" : ""}>
         <b>${esc(p.nombre)}</b><span class="meta">${dinero(p.precio)} · registrado ${fechaCorta(p.creado)}</span>
@@ -426,14 +459,14 @@ function enlazarRapido() {
     if (e.key === "Enter") {
       e.preventDefault();
       if (R.sug.length) rAgregar(R.sug[R.sel]);
-      else if (bus.value.trim()) { $("#r-reg-nombre").value = bus.value.trim(); $("#r-reg-precio").focus(); }
+      else if (bus.value.trim()) { $("#r-reg-nombre").value = bus.value.trim(); R.literal = false; rPrevia(); $("#r-reg-precio").focus(); }
     }
     if (e.key === "Escape") { bus.value = ""; rBuscar(); }
   });
   sug.addEventListener("click", (e) => {
     const op = e.target.closest("li.op");
     if (op) return rAgregar(R.sug[+op.dataset.i]);
-    if (e.target.closest("[data-nuevo]")) { $("#r-reg-nombre").value = bus.value.trim(); $("#r-reg-precio").focus(); }
+    if (e.target.closest("[data-nuevo]")) { $("#r-reg-nombre").value = bus.value.trim(); R.literal = false; rPrevia(); $("#r-reg-precio").focus(); }
   });
   $("#r-carrito").addEventListener("input", (e) => {
     const i = e.target.dataset.i;
@@ -459,8 +492,16 @@ function enlazarRapido() {
   $("#r-desc-monto").addEventListener("input", rPintarTotal);
   $("#r-cobrar").onclick = rCobrar;
 
-  // registrar
+  // registrar (con corrector)
   $("#r-form-reg").addEventListener("submit", (e) => { e.preventDefault(); rRegistrar(e.submitter?.value === "vender"); });
+  $("#r-reg-nombre").addEventListener("input", debounce(rPrevia, 180));
+  $("#r-reg-prev").addEventListener("click", (e) => {
+    if (e.target.closest("[data-literal]")) R.literal = true;
+    else if (e.target.closest("[data-corregir]")) R.literal = false;
+    else return;
+    rPrevia();
+    $("#r-reg-nombre").focus();
+  });
 
   // anular (en cualquier lista de ventas rápidas)
   $("#v-rapido").addEventListener("click", async (e) => {

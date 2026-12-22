@@ -18,6 +18,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 os.environ.setdefault("INVENTARIO_DATOS", tempfile.mkdtemp(prefix="inventario-pruebas-"))
 import app  # noqa: E402
+import corrector  # noqa: E402
 
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 100
 
@@ -421,6 +422,87 @@ class TestRapido(Base):
 
 
 # ------------------------------------------------------------------ actualizador
+# ------------------------------------------------------------------ corrector de nombres
+class TestCorrector(unittest.TestCase):
+    def ver(self, texto, nombre, tipo, refs, **kw):
+        r = corrector.interpretar(texto, **kw)
+        self.assertEqual((r["nombre"], r["tipo"], r["refs"]), (nombre, tipo, refs), texto)
+        return r
+
+    def test_ejemplos_pedidos(self):
+        self.ver("estuche silicon a15", "Estuche Silicon A15", "Estuche Silicon", ["A15"])
+        r = self.ver("blindado iphone 18", "Vidrio Blindado iPhone 18", "Vidrio Blindado", ["iPhone 18"])
+        self.assertEqual(r["agregado"], "Vidrio")
+
+    def test_errores_de_escritura(self):
+        r = self.ver("estuhe silicom a15", "Estuche Silicon A15", "Estuche Silicon", ["A15"])
+        self.assertEqual(r["correcciones"], [["estuhe", "Estuche"], ["silicom", "Silicon"]])
+        self.ver("vidro samsum a25", "Vidrio Samsung A25", "Vidrio", ["Samsung A25"])
+        self.ver("ceramico xiomi redmi 12c", "Vidrio Cerámico Xiaomi Redmi 12C", "Vidrio Cerámico", ["Xiaomi Redmi 12C"])
+        self.ver("antiespias ifone 14", "Vidrio Antiespía iPhone 14", "Vidrio Antiespía", ["iPhone 14"])
+        self.ver("VIDRIOS BLINDADOS A54", "Vidrio Blindado A54", "Vidrio Blindado", ["A54"])
+
+    def test_varias_referencias(self):
+        self.ver("vidrio samsung a15 a25 a35", "Vidrio Samsung A15 / Samsung A25 / Samsung A35", "Vidrio",
+                 ["Samsung A15", "Samsung A25", "Samsung A35"])
+        self.ver("estuche silicon a15/a25, a35", "Estuche Silicon A15 / A25 / A35", "Estuche Silicon", ["A15", "A25", "A35"])
+        self.ver("blindado iphone 13 14 y 15 pro max", "Vidrio Blindado iPhone 13 / iPhone 14 / iPhone 15 Pro Max",
+                 "Vidrio Blindado", ["iPhone 13", "iPhone 14", "iPhone 15 Pro Max"])
+        self.ver("estuche iphone15promax", "Estuche iPhone 15 Pro Max", "Estuche", ["iPhone 15 Pro Max"])
+        self.ver("vidrio 9d redmi note 13", "Vidrio 9D Redmi Note 13", "Vidrio 9D", ["Redmi Note 13"])
+        self.ver("vidrio a15 a15", "Vidrio A15", "Vidrio", ["A15"])
+
+    def test_productos_sin_referencia(self):
+        self.ver("cargador tipo c 20 w", "Cargador Tipo C 20W", "Cargador Tipo C 20W", [])
+        self.ver("power bank 10000 mah", "Powerbank 10000 mAh", "Powerbank 10000 mAh", [])
+        self.ver("airpods pro", "AirPods Pro", "AirPods Pro", [])
+
+    def test_usa_lo_que_ya_existe_en_el_inventario(self):
+        self.ver("vidrio antiespia a12", "Vidrio antiespía A12", "Vidrio antiespía", ["A12"],
+                 tipos_conocidos=["Vidrio antiespía"], refs_conocidas=["A12"])
+        self.ver("estuche de silicona g22", "Estuche de silicona G22", "Estuche de silicona", ["G22"],
+                 tipos_conocidos=["Estuche de silicona"])
+
+    def test_texto_vacio(self):
+        self.assertEqual(corrector.interpretar("   ")["nombre"], "")
+
+
+class TestRapidoCorrector(Base):
+    def test_registrar_corrige_y_guarda_tipo_y_referencias(self):
+        r = self.api.rapido_guardar_producto({"nombre": "blindado ifone 13 14", "precio": 15000})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["nombre"], "Vidrio Blindado iPhone 13 / iPhone 14")
+        p = self.api.rapido_productos("", False)["rapidos"][0]
+        self.assertEqual((p["nombre"], p["tipo"], p["refs"]), (r["nombre"], "Vidrio Blindado", ["iPhone 13", "iPhone 14"]))
+        self.assertIn("Ya está", self.api.rapido_guardar_producto({"nombre": "vidrio blindado iphone 13, 14", "precio": 1})["error"],
+                      "escrito distinto pero es el mismo producto")
+
+    def test_dejar_como_lo_escribio(self):
+        r = self.api.rapido_guardar_producto({"nombre": "combo navidad", "precio": 50000, "literal": True})
+        self.assertEqual(r["nombre"], "combo navidad")
+        self.assertEqual(self.api.rapido_productos("", False)["rapidos"][0]["tipo"], "combo navidad")
+
+    def test_buscar_con_errores(self):
+        self.api.rapido_guardar_producto({"nombre": "estuche samsung a15", "precio": 20000})
+        pid = self.producto(tipo="Vidrio", refs=("Samsung A25",))
+        res = self.api.rapido_productos("samsum")
+        self.assertEqual([r["nombre"] for r in res["rapidos"]], ["Estuche Samsung A15"])
+        self.assertIn(pid, [p["id"] for p in res["principal"]])
+
+    def test_extraer_usa_lo_detectado(self):
+        pid = self.producto(tipo="Estuche Silicon", refs=("A15",))
+        self.api.rapido_guardar_producto({"nombre": "estuche silicom a15", "precio": 20000})
+        nuevo = self.api.rapido_guardar_producto({"nombre": "vidrio iphone 13 14", "precio": 15000})["id"]
+        lista = {p["nombre"]: p for p in self.api.extraccion_productos()["productos"]}
+        self.assertEqual(lista["Estuche Silicon A15"]["sugerido"], pid, "detecta que ya existe en el inventario")
+        v = lista["Vidrio iPhone 13 / iPhone 14"]
+        self.assertEqual((v["tipo"], v["refs"], v["sugerido"]), ("Vidrio", ["iPhone 13", "iPhone 14"], None))
+        r = self.api.extraer_productos([{"id": nuevo, "tipo": v["tipo"], "refs": v["refs"], "costo": 4000, "disponible": 6}])
+        self.assertTrue(r["ok"], r)
+        p = self.prod(r["ids"][0])
+        self.assertEqual((p["tipo"], p["refs"], p["stock"]), ("Vidrio", ["iPhone 13", "iPhone 14"], 6))
+
+
 class TestActualizador(unittest.TestCase):
     def test_comparar_versiones(self):
         self.assertGreater(app._version_tuple("v1.2.1"), app._version_tuple("1.2.0"))
