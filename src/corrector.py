@@ -154,7 +154,7 @@ def interpretar(texto: str, tipos_conocidos=(), refs_conocidas=()):
             refs.append(" ".join(actual))
         actual = None
 
-    for f in fichas:
+    for i, f in enumerate(fichas):
         if f == "/" or f == "y":
             cerrar()
             continue
@@ -176,7 +176,8 @@ def interpretar(texto: str, tipos_conocidos=(), refs_conocidas=()):
                 marca = []
             marca.append(MARCAS[palabra])    # «samsung galaxy» se juntan
             continue
-        if palabra in SERIES and (marca or actual is not None):
+        sigue_modelo = i + 1 < len(fichas) and _MODELO.match(fichas[i + 1]) and any(c.isdigit() for c in fichas[i + 1])
+        if palabra in SERIES and (marca or actual is not None or sigue_modelo):
             serie = SERIES[palabra]          # «redmi note 13»
             continue
         if palabra in SUFIJOS and actual is not None:
@@ -210,7 +211,20 @@ def interpretar(texto: str, tipos_conocidos=(), refs_conocidas=()):
             tipo_txt = t
             break
     conocidas = {clave(r): r for r in refs_conocidas}
-    refs = [conocidas.get(clave(r), r) for r in refs]
+    marcas_n = {_n(v) for v in MARCAS.values()}
+
+    def con_conocida(r):
+        """«Samsung A12» → «A12» si en el inventario la referencia está escrita sin la marca."""
+        if clave(r) in conocidas:
+            return conocidas[clave(r)]
+        palabras = r.split()
+        while len(palabras) > 1 and _n(palabras[0]) in marcas_n:
+            palabras = palabras[1:]
+            resto = " ".join(palabras)
+            if re.search(r"[a-z]", _n(resto)) and re.search(r"\d", resto) and clave(resto) in conocidas:
+                return conocidas[clave(resto)]
+        return r
+    refs = [con_conocida(r) for r in refs]
     vistos, unicas = set(), []
     for r in refs:
         if clave(r) not in vistos:

@@ -284,11 +284,15 @@
   <div class="acciones"><button class="primario" id="cerrar-movil">Listo</button></div>
 </dialog>
 <dialog id="modal-foto">
-  <h2>¿Foto del comprobante?</h2>
+  <h2>¿Tomar foto del comprobante? <span class="sub-h2">· opcional</span></h2>
   <p id="foto-titulo" class="meta"></p>
-  <p>Si quieres guardar la captura de la transferencia, <b>abre la app en el celular</b> (pestaña 🧾 Ventas) <b>o escanea el QR</b>. Es opcional.</p>
-  <div id="foto-qr" hidden><div class="qr"></div><p class="meta url"></p><p class="meta">Mismo Wi-Fi que esta PC → pestaña 🧾 Ventas → 📷 Tomar foto.</p></div>
-  <div class="acciones"><button id="foto-ver-qr" data-ico="smartphone">Mostrar QR</button><button class="primario" id="foto-cerrar">Listo</button></div>
+  <ul class="pasos-comp">
+    <li><b>Si la app ya está abierta en el celular</b>, le aparece un aviso arriba con el botón <b>Tomar foto</b>: abre la cámara directo, sin escanear nada.</li>
+    <li><b>Si no está abierta</b>, escanea el QR con la cámara (iPhone o Android) y se abre directo esta venta.</li>
+  </ul>
+  <div id="foto-qr" hidden><div class="qr"></div><p class="meta url"></p><p class="meta">El celular debe estar en el mismo Wi-Fi que esta PC.</p></div>
+  <p class="espera">Esperando la foto… esta ventana se cierra sola cuando llegue.</p>
+  <div class="acciones"><button id="foto-ver-qr" data-ico="smartphone">Mostrar QR</button><button class="primario" id="foto-cerrar">Ahora no</button></div>
 </dialog>
 <dialog id="modal-qr-prod">
   <h2 id="qrp-titulo">Toma la foto con el celular</h2>
@@ -306,17 +310,21 @@
 <!-- Extraer de Rápido → inventario principal -->
 <dialog id="modal-extraer" class="grande">
   <h2>Extraer productos de Rápido</h2>
+  <div class="ext-ultima" id="ext-ultima" hidden></div>
   <div class="ext-rango">¿Deseas añadir los productos registrados en Rápido del <input type="date" id="ext-desde"> al <input type="date" id="ext-hasta">?
     <label class="chk"><input type="checkbox" id="ext-todos"> Ver también los ya pasados</label></div>
   <p class="ext-ayuda">Elige los productos y completa el <b>precio del proveedor</b> y la <b>cantidad disponible hoy</b>. Al inventario entra lo que queda
     más lo que ya se vendió en Rápido, y esas ventas pasan solas a Ventas con su fecha: así el stock queda en lo que escribiste y los reportes muestran la ganancia real.</p>
   <label class="chk ext-todo"><input type="checkbox" id="ext-marcar"> Marcar todos</label>
   <div class="ext-lista" id="ext-lista"></div>
+  <div class="ext-revisar" id="ext-revisar" hidden></div>
   <p class="error" id="ext-error"></p>
-  <div class="acciones"><button id="ext-cancelar">Cancelar</button><button class="primario" id="ext-ok">Pasar al inventario</button></div>
+  <div class="acciones"><button id="ext-cancelar">Cancelar</button><button id="ext-volver" data-ico="pencil" hidden>Volver a corregir</button>
+    <button class="primario" id="ext-ok">Revisar antes de pasar</button></div>
 </dialog>
 <dialog id="modal-extraer-v" class="grande">
   <h2>Extraer ventas de Rápido</h2>
+  <div class="ext-ultima" id="extv-ultima" hidden></div>
   <div class="ext-rango">¿Deseas pasar las ventas hechas en Rápido del <input type="date" id="extv-desde"> al <input type="date" id="extv-hasta">?
     <label class="chk"><input type="checkbox" id="extv-todas"> Ver también las ya pasadas</label></div>
   <p class="ext-ayuda">Quedan en el historial con su <b>fecha y hora original</b>, descuentan stock y cuentan en Reportes. Las que tienen productos que aún no están

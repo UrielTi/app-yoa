@@ -48,7 +48,8 @@ async function rBuscar() {
   R.sel = Math.min(R.sel, Math.max(R.sug.length - 1, 0));
   const op = (p, i) => `<li class="op ${i === R.sel ? "sel" : ""}" data-i="${i}">
       <span>${p.origen === "principal" ? tipoIco(p.icono, p.nombre) : ico("zap", "tipo")}${resaltar(p.nombre, q)}
-        ${p.origen === "principal" ? `<span class="meta">· ${p.stock} en stock</span>` : p.extraido ? `<span class="chip ok">en inventario</span>` : ""}</span>
+        ${p.origen === "principal" ? (p.stock > 0 ? `<span class="meta">· ${p.stock} en stock</span>` : '<span class="agotado-inv">· agotado en el inventario</span>')
+          : p.extraido ? `<span class="chip ok">en inventario</span>` : ""}</span>
       <b>${dinero(p.precio)}</b></li>`;
   let html = "";
   if (rap.length) html += `<li class="grupo">${q ? "En Rápido" : "Registrados en Rápido"}</li>` + rap.map((p, i) => op(p, i)).join("");
@@ -58,11 +59,19 @@ async function rBuscar() {
   $("#r-sug").innerHTML = html;
 }
 
+// Vender en Rápido algo que el inventario principal tiene agotado: se permite, pero avisando.
+function confirmaStock(it, cantidad) {
+  if (it.origen !== "principal" || it.stock == null || cantidad <= it.stock) return true;
+  return confirm(`«${it.nombre}» ${it.stock > 0 ? `solo tiene ${it.stock} en el inventario principal` : "está agotado en el inventario principal"}.\n\n` +
+    "Puedes venderlo aquí, pero la venta no podrá pasarse a Ventas hasta que entre stock. ¿Venderlo igual?");
+}
+
 function rAgregar(p) {
   if (!p) return;
   const ya = R.carrito.find((x) => x.origen === p.origen && x.id === p.id);
+  if (!confirmaStock(ya || p, (ya?.cantidad || 0) + 1)) return;
   if (ya) ya.cantidad++;
-  else R.carrito.push({ origen: p.origen, id: p.id, nombre: p.nombre, lista: p.precio, precio: p.precio, cantidad: 1 });
+  else R.carrito.push({ origen: p.origen, id: p.id, nombre: p.nombre, lista: p.precio, precio: p.precio, cantidad: 1, stock: p.stock });
   $("#r-buscar").value = "";
   R.sel = 0;
   rBuscar();
@@ -133,6 +142,7 @@ async function rCobrar() {
   rMetodo(null);
   aviso(`Venta rápida #${r.id} · ${dinero(r.total)}`);
   refrescar();
+  if (metodo !== "Efectivo") pedirComprobante(r.id, r.total, metodo, "rapido");
 }
 
 async function rRegistrar(vender) {
@@ -184,8 +194,14 @@ function rVentaHTML(v, conFecha = false) {
     ${v.descuento > 0 ? `<div class="meta">Descuento −${dinero(v.descuento)} (antes ${dinero(v.subtotal)})</div>` : ""}
     <div class="fila"><span class="chip-metodo">${esc(v.metodo_pago)}</span>
       ${v.anulada ? `<span class="chip">anulada</span>`
+        : v.anulada_principal ? `<span class="chip" title="Se pasó al inventario y luego se anuló en Ventas (venta #${v.principal_id})">Anulada en Ventas</span>`
         : v.extraida ? `<span class="chip ok" title="Ya está en el historial de Ventas del inventario principal">En inventario · venta #${v.principal_id}</span>`
         : `<button class="link peligro" data-r-anular="${v.id}">Anular</button>`}</div>
+    ${v.anulada ? "" : v.comprobante
+      ? `<div class="fila"><button class="ver-comp" data-r-comp="${esc(v.comprobante)}" data-vid="${v.id}">${ico("paperclip")} Ver comprobante</button></div>`
+      : v.metodo_pago !== "Efectivo"
+        ? `<div class="fila"><span class="falta-comp">${ico("camera")} Falta comprobante</span>
+            <button class="link" data-r-pedir="${v.id}" data-total="${v.total}" data-metodo="${esc(v.metodo_pago)}">Tomar foto</button></div>` : ""}
     ${v.nota ? `<div class="meta">${esc(v.nota)}</div>` : ""}
   </li>`;
 }
@@ -289,8 +305,41 @@ async function abrirExtraerProductos() {
   $("#ext-todos").checked = false;
   $("#ext-error").textContent = "";
   R.principales = await api.listar_productos("");
+  revisarExtraer(false);
   await pintarExtraerProductos();
+  await pintarUltima("#ext-ultima");
   $("#modal-extraer").showModal();
+}
+
+/* Deshacer la última extracción (por si se equivocaron en costos o cantidades) */
+async function pintarUltima(sel) {
+  const u = await api.ultima_extraccion();
+  $(sel).hidden = !u;
+  if (u) $(sel).innerHTML = `<span>Última extracción: <b>${fechaCorta(u.fecha)}</b> · ${esc(u.resumen)}</span>
+    <button class="link peligro" data-deshacer>Deshacer</button>`;
+}
+async function deshacerUltima(e) {
+  if (!e.target.closest("[data-deshacer]")) return;
+  const u = await api.ultima_extraccion();
+  if (!u || !confirm(`¿Deshacer la extracción del ${fechaCorta(u.fecha)} (${u.resumen})?\n\n` +
+    "Se borra del inventario lo que creó (productos, entradas y ventas) y en Rápido vuelve a quedar «por pasar», como antes.")) return;
+  const r = await api.deshacer_extraccion();
+  if (!r.ok) return aviso(r.error, true);
+  aviso(`Extracción deshecha: ${r.resumen}`);
+  await cargarListas();
+  if ($("#modal-extraer").open) { R.principales = await api.listar_productos(""); revisarExtraer(false); await pintarExtraerProductos(); await pintarUltima("#ext-ultima"); }
+  if ($("#modal-extraer-v").open) { await pintarExtraerVentas(); await pintarUltima("#extv-ultima"); }
+  refrescar();
+}
+
+// Paso 2: resumen de todo lo que va a pasar, con avisos de errores típicos (un cero de más o de menos).
+function revisarExtraer(si) {
+  R.revisando = si;
+  $("#ext-lista").hidden = si;
+  $(".ext-todo").hidden = si;
+  $("#ext-revisar").hidden = !si;
+  $("#ext-volver").hidden = !si;
+  if (!si) contarExtraer();
 }
 
 async function pintarExtraerProductos() {
@@ -305,7 +354,7 @@ async function pintarExtraerProductos() {
     const v = R.ext[p.id] ||= { marcado: true, destino: p.sugerido ? String(p.sugerido) : "", tipo: p.tipo || p.nombre, refs: (p.refs || []).join(", "), precio: p.precio, costo: "", disp: "" };
     return `<div class="ext-item ${v.marcado ? "" : "apagado"}" data-id="${p.id}">
       <label class="ext-cab"><input type="checkbox" class="ext-chk" ${v.marcado ? "checked" : ""}>
-        <b>${esc(p.nombre)}</b><span class="meta">${dinero(p.precio)} · registrado ${fechaCorta(p.creado)}</span>
+        <b>${esc(p.nombre)}</b><span class="meta">${dinero(p.precio)} · registrado ${fechaCorta(p.creado)}${p.activo ? "" : " · quitado de Rápido, pero tiene ventas por pasar"}</span>
         <span class="chip ${p.pendientes ? "vendido" : ""}">${p.pendientes ? `Ya vendidos en Rápido: ${p.pendientes} · ${dinero(p.ingresos)}` : "Sin ventas en Rápido"}</span></label>
       <div class="ext-campos">
         <div class="campo ancho2"><label>Pasar como</label><select data-k="destino">${opciones(+v.destino || 0)}</select>
@@ -345,7 +394,7 @@ function resumenExtraer(id) {
 
 function contarExtraer() {
   const n = Object.entries(R.ext).filter(([id, v]) => v.marcado && R.extLista?.some((p) => p.id === +id && !p.extraido)).length;
-  $("#ext-ok").textContent = n ? `Pasar ${pl(n, "producto")} al inventario` : "Pasar al inventario";
+  $("#ext-ok").textContent = n ? `Revisar ${pl(n, "producto")} antes de pasar` : "Revisar antes de pasar";
   $("#ext-ok").disabled = !n;
   const libres = (R.extLista || []).filter((p) => !p.extraido);
   $("#ext-marcar").checked = libres.length > 0 && libres.every((p) => R.ext[p.id]?.marcado);
@@ -371,6 +420,7 @@ async function confirmarExtraerProductos() {
       : { id: p.id, tipo: v.tipo.trim(), refs: v.refs.split(",").map((x) => x.trim()).filter(Boolean),
           precio: numero(v.precio) || p.precio, costo: numero(v.costo), disponible: +v.disp };
   });
+  if (!R.revisando) return mostrarRevision(elegidos, lista);
   $("#ext-ok").disabled = true;
   const r = await api.extraer_productos(lista);
   $("#ext-ok").disabled = false;
@@ -384,6 +434,40 @@ async function confirmarExtraerProductos() {
   refrescar();
 }
 
+function mostrarRevision(elegidos, lista) {
+  let alertas = 0, unidades = 0, inversion = 0, ventas = 0;
+  const filas = elegidos.map((p, k) => {
+    const it = lista[k], destino = it.principal_id && R.principales.find((x) => x.id === it.principal_id);
+    const precio = destino ? destino.precio : it.precio, entran = it.disponible + p.pendientes, g = precio - it.costo;
+    const margen = precio ? (g / precio) * 100 : 0;
+    const avisos = [];
+    if (g <= 0) avisos.push(`Pierdes ${dinero(-g)} por unidad: ¿el precio del proveedor (${dinero(it.costo)}) está bien?`);
+    else if (margen >= 85) avisos.push(`Margen de ${pct(margen)}: ¿le falta un cero al precio del proveedor (${dinero(it.costo)})?`);
+    if (it.disponible > 200) avisos.push(`¿De verdad quedan ${it.disponible} unidades?`);
+    if (destino && destino.stock > 0) avisos.push(`Se suma a las ${destino.stock} que ya hay de «${destino.nombre_completo}»`);
+    alertas += avisos.filter((a) => !a.startsWith("Se suma")).length;
+    unidades += entran; inversion += entran * it.costo; ventas += p.ventas_pendientes;
+    const nombreFinal = destino ? destino.nombre_completo : nombreConRefs(it.tipo, it.refs);
+    return `<tr class="${avisos.some((a) => !a.startsWith("Se suma")) ? "alerta" : ""}">
+      <td><b>${esc(p.nombre)}</b><div class="meta">${destino ? "Se suma a" : "Nuevo"}: ${esc(nombreFinal)}</div>
+        ${avisos.map((a) => `<div class="${a.startsWith("Se suma") ? "meta" : "aviso-ext"}">${esc(a)}</div>`).join("")}</td>
+      <td class="n">${dinero(it.costo)}</td><td class="n">${dinero(precio)}</td>
+      <td class="n"><span class="${claseMargen(margen)}">${pct(margen)}</span></td>
+      <td class="n">${entran}${p.pendientes ? `<div class="meta">${it.disponible} + ${p.pendientes} vendidas</div>` : ""}</td>
+      <td class="n"><b>${it.disponible}</b></td></tr>`;
+  }).join("");
+  $("#ext-revisar").innerHTML = `
+    <h3>Revisa antes de pasar</h3>
+    <p class="meta">Entran <b>${unidades} und.</b> · inversión <b>${dinero(inversion)}</b>${ventas ? ` · pasan <b>${pl(ventas, "venta")}</b> a Ventas con su fecha` : ""}.
+      Se guarda una copia de seguridad y podrás <b>deshacerlo</b> si te equivocas.</p>
+    ${alertas ? `<p class="aviso-ext fuerte">${pl(alertas, "cosa rara", "cosas raras")} para revisar: están marcadas abajo.</p>` : ""}
+    <table class="tabla-rev"><thead><tr><th>Producto</th><th class="n">Costo</th><th class="n">Precio</th><th class="n">Margen</th>
+      <th class="n">Entran</th><th class="n">Stock final</th></tr></thead><tbody>${filas}</tbody></table>`;
+  revisarExtraer(true);
+  $("#ext-ok").textContent = alertas ? "Está bien, pasar igual" : `Confirmar y pasar ${pl(elegidos.length, "producto")}`;
+  $("#ext-ok").disabled = false;
+}
+
 // ---------- ventas
 async function abrirExtraerVentas() {
   const todas = (await api.extraccion_ventas("", hoyISO(), false)).ventas;
@@ -393,6 +477,7 @@ async function abrirExtraerVentas() {
   $("#extv-error").textContent = "";
   R.extV = new Set(todas.filter((v) => v.lista).map((v) => v.id));
   await pintarExtraerVentas();
+  await pintarUltima("#extv-ultima");
   $("#modal-extraer-v").showModal();
 }
 
@@ -409,6 +494,7 @@ async function pintarExtraerVentas() {
           <strong>${dinero(v.total)}</strong></span>
         <span>${v.items.map((i) => `${i.cantidad}× ${esc(i.nombre)}${i.precio_unit !== i.precio_lista ? ` <span class="meta">a ${dinero(i.precio_unit)}</span>` : ""}`).join(" · ")}</span>
         ${v.descuento > 0 ? `<span class="meta">Descuento −${dinero(v.descuento)}</span>` : ""}
+        ${v.comprobante ? `<span class="meta">${ico("paperclip")} con comprobante (pasa con su foto)</span>` : ""}
         ${v.extraida ? `<span class="chip ok">Ya en Ventas · #${v.principal_id}</span>` : v.lista ? "" : `<span class="motivo">${ico("x")} ${esc(v.motivo)}</span>`}
       </span>
     </label>`).join("") : `<p class="vacio">No hay ventas de Rápido ${$("#extv-todas").checked ? "" : "por pasar "}en esas fechas.</p>`;
@@ -439,6 +525,7 @@ async function confirmarExtraerVentas() {
     $("#modal-extraer-v").close();
     aviso(`${pl(r.importadas, "venta pasada", "ventas pasadas")} a Ventas, con su fecha original`);
   }
+  await pintarUltima("#extv-ultima");
   refrescar();
 }
 
@@ -481,7 +568,7 @@ function enlazarRapido() {
     const b = e.target.closest("button");
     if (!b) return;
     if (b.dataset.quitar !== undefined) R.carrito.splice(+b.dataset.quitar, 1);
-    if (b.dataset.mas !== undefined) R.carrito[+b.dataset.mas].cantidad++;
+    if (b.dataset.mas !== undefined) { const it = R.carrito[+b.dataset.mas]; if (confirmaStock(it, it.cantidad + 1)) it.cantidad++; }
     if (b.dataset.menos !== undefined) { const it = R.carrito[+b.dataset.menos]; if (it.cantidad > 1) it.cantidad--; else R.carrito.splice(+b.dataset.menos, 1); }
     rPintarCarrito();
   });
@@ -503,8 +590,16 @@ function enlazarRapido() {
     $("#r-reg-nombre").focus();
   });
 
-  // anular (en cualquier lista de ventas rápidas)
+  // anular, ver o pedir comprobante (en cualquier lista de ventas rápidas)
   $("#v-rapido").addEventListener("click", async (e) => {
+    const c = e.target.closest("[data-r-comp]");
+    if (c && estado.movil?.ok) {
+      $("#comp-titulo").textContent = `Comprobante de la venta rápida #${c.dataset.vid}`;
+      $("#comp-img").src = `${estado.movil.base}/fotos/${c.dataset.rComp}?t=${estado.movil.token}`;
+      return $("#modal-comprobante").showModal();
+    }
+    const f = e.target.closest("[data-r-pedir]");
+    if (f) return pedirComprobante(+f.dataset.rPedir, +f.dataset.total, f.dataset.metodo, "rapido");
     const b = e.target.closest("[data-r-anular]");
     if (!b || !confirm(`¿Anular la venta rápida #${b.dataset.rAnular}?`)) return;
     const r = await api.rapido_anular_venta(+b.dataset.rAnular);
@@ -520,10 +615,11 @@ function enlazarRapido() {
     const p = R.invLista?.find((x) => x.id === +(ed || bo)?.dataset[ed ? "rEditar" : "rBorrar"]);
     if (!p) return;
     if (ed) return rFormProducto(p);
-    const extra = p.extraido ? "\nYa está en el inventario principal: allí sigue igual." : p.ventas_pendientes ? "\nSus ventas siguen en Rápido." : "";
+    if (!p.extraido && p.ventas_pendientes) return aviso(`Tiene ${pl(p.ventas_pendientes, "venta")} sin pasar: pásalo primero al inventario (Extraer de Rápido) o anula esas ventas`, true);
+    const extra = p.extraido ? "\nYa está en el inventario principal: allí sigue igual." : "";
     if (!confirm(`¿Quitar «${p.nombre}» de Rápido?${extra}`)) return;
-    await api.rapido_eliminar_producto(p.id);
-    aviso("Quitado de Rápido");
+    const r = await api.rapido_eliminar_producto(p.id);
+    r.ok ? aviso("Quitado de Rápido") : aviso(r.error, true);
     refrescar();
   });
 
@@ -535,7 +631,7 @@ function enlazarRapido() {
 
   // extraer productos (Inventario)
   $("#extraer-prod").onclick = abrirExtraerProductos;
-  ["#ext-desde", "#ext-hasta", "#ext-todos"].forEach((s) => $(s).addEventListener("change", pintarExtraerProductos));
+  ["#ext-desde", "#ext-hasta", "#ext-todos"].forEach((s) => $(s).addEventListener("change", () => { revisarExtraer(false); pintarExtraerProductos(); }));
   $("#ext-lista").addEventListener("input", (e) => {
     const item = e.target.closest(".ext-item[data-id]");
     if (!item) return;
@@ -551,7 +647,10 @@ function enlazarRapido() {
   });
   $("#ext-marcar").addEventListener("change", (e) => { (R.extLista || []).forEach((p) => { if (R.ext[p.id]) R.ext[p.id].marcado = e.target.checked; }); pintarExtraerProductos(); });
   $("#ext-ok").onclick = confirmarExtraerProductos;
+  $("#ext-volver").onclick = () => revisarExtraer(false);
   $("#ext-cancelar").onclick = () => $("#modal-extraer").close();
+  $("#ext-ultima").addEventListener("click", deshacerUltima);
+  $("#extv-ultima").addEventListener("click", deshacerUltima);
 
   // extraer ventas (Ventas)
   $("#extraer-ventas").onclick = abrirExtraerVentas;

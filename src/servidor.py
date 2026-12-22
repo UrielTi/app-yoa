@@ -71,14 +71,11 @@ def iniciar(api, fotos_dir: Path, pagina_movil: Path, token: str, puerto_pref: i
                 prods = api.listar_productos((q.get("q") or [""])[0])
                 return self._json(200, [{k: p[k] for k in ("id", "nombre", "tipo", "refs", "ubicacion", "codigo", "stock", "foto")} for p in prods])
             if u.path == "/api/ventas":
-                # ventas recientes registradas en la PC, para adjuntar el comprobante desde el celular
-                ventas = api.listar_ventas("", 40)
-                return self._json(200, {"version": api.cambios_ventas, "ventas": [
-                    {"id": v["id"], "fecha": v["fecha"], "total": v["total"], "metodo": v.get("metodo_pago") or "Efectivo",
-                     "nota": v["nota"], "anulada": v["anulada"], "comprobante": v.get("comprobante"),
-                     "items": [f'{i["cantidad"]}× {i["nombre"]}' for i in v["items"]]} for v in ventas]})
+                # ventas recientes de la PC y de Rápido, para adjuntar el comprobante desde el celular
+                return self._json(200, api.ventas_para_movil(40))
             if u.path == "/api/version-ventas":
-                return self._json(200, {"version": api.cambios_ventas})
+                # el celular lo consulta cada pocos segundos: aquí también va el comprobante que la PC está esperando
+                return self._json(200, {"version": api.cambios_ventas, "pedido": api.estado_pedido()})
             if u.path.startswith("/fotos/"):
                 nombre = u.path[len("/fotos/"):]
                 ruta = fotos_dir / nombre
@@ -111,6 +108,8 @@ def iniciar(api, fotos_dir: Path, pagina_movil: Path, token: str, puerto_pref: i
                     return self._json(200, api.guardar_foto(pid, cuerpo))
                 if u.path == "/api/comprobante":
                     vid = int((q.get("id") or ["0"])[0])
+                    if (q.get("o") or [""])[0] == "rapido":
+                        return self._json(200, api.rapido_guardar_comprobante(vid, cuerpo))
                     return self._json(200, api.guardar_comprobante(vid, cuerpo))
             except (ValueError, KeyError):
                 return self._json(400, {"ok": False, "error": "Solicitud inválida"})

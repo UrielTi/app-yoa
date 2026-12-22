@@ -480,3 +480,19 @@ header button { white-space: nowrap; }
 .r-prev .meta { margin: 0; }
 .r-prev button.link { justify-self: start; padding: 0; font-size: 12px; }
 .r-prev .chip { border-radius: 8px; padding: 2px 8px; }
+
+/* revisar antes de pasar, deshacer, comprobantes */
+.ext-ultima { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; padding: 8px 12px;
+  margin-bottom: 10px; border-radius: 8px; border: 1px dashed var(--borde); color: var(--texto-2); }
+.ext-ultima[hidden], .ext-revisar[hidden], .ext-lista[hidden], .ext-todo[hidden] { display: none; }
+.ext-revisar { max-height: 56vh; overflow: auto; }
+.ext-revisar h3 { margin: 0 0 4px; font-size: 15px; }
+.tabla-rev { width: 100%; margin-top: 8px; }
+.tabla-rev td { vertical-align: top; }
+.tabla-rev tr.alerta td { background: color-mix(in srgb, var(--aviso) 9%, transparent); }
+.aviso-ext { color: var(--aviso); font-size: 13px; font-weight: 600; margin: 3px 0 0; }
+.aviso-ext.fuerte { padding: 8px 12px; border-radius: 8px; border: 1px solid var(--aviso); }
+.agotado-inv { color: var(--peligro); font-size: 12px; }
+.pasos-comp { margin: 8px 0 10px; padding-left: 18px; font-size: 14px; display: grid; gap: 6px; }
+#modal-foto { width: 460px; }
+#modal-foto .espera { margin-top: 6px; }

@@ -662,8 +662,11 @@ function elegirMetodo(m) {
 }
 
 // Después de una venta por transferencia: foto del comprobante (opcional) desde el celular.
-function pedirComprobante(id, total, metodo) {
-  $("#foto-titulo").textContent = `Venta #${id} · ${dinero(total)} · ${metodo}`;
+// La PC avisa al celular que tenga la app abierta (sin escanear) y también ofrece el QR directo a esa venta.
+function pedirComprobante(id, total, metodo, origen = "principal") {
+  estado.pedido = { origen, id };
+  api.pedir_comprobante(origen, id);
+  $("#foto-titulo").textContent = `${origen === "rapido" ? "Venta rápida" : "Venta"} #${id} · ${dinero(total)} · ${metodo}`;
   $("#foto-qr").hidden = true;
   $("#foto-ver-qr").hidden = false;
   $("#modal-foto").showModal();
@@ -975,9 +978,16 @@ function enlazarExtras() {
   $("#cerrar-movil").onclick = () => $("#modal-movil").close();
   $("#comp-cerrar").onclick = () => $("#modal-comprobante").close();
   $("#foto-ver-qr").onclick = async () => {
-    if (await mostrarQR($("#foto-qr"))) { $("#foto-qr").hidden = false; $("#foto-ver-qr").hidden = true; }
+    const p = estado.pedido;
+    const m = await api.info_movil(null, p ? `${p.origen}-${p.id}` : null);
+    if (!m.ok) return aviso(m.error, true);
+    $("#foto-qr .qr").innerHTML = m.qr;
+    $("#foto-qr .url").textContent = m.url;
+    $("#foto-qr").hidden = false;
+    $("#foto-ver-qr").hidden = true;
   };
   $("#foto-cerrar").onclick = () => $("#modal-foto").close();
+  $("#modal-foto").addEventListener("close", () => { estado.pedido = null; api.cancelar_pedido(); });
   $("#qrp-cerrar").onclick = () => { $("#modal-qr-prod").close(); estado.esperandoFoto = null; };
   $("#actualizar-hist").onclick = async () => {
     const b = $("#actualizar-hist");
@@ -998,8 +1008,8 @@ function enlazarExtras() {
         const llego = estado.esperandoFoto && (await api.listar_productos("")).find((p) => p.id === estado.esperandoFoto)?.foto;
         if (llego) { $("#modal-qr-prod").close(); estado.esperandoFoto = null; aviso("Foto recibida"); ultimo = n; return; }
       }
-      aviso("Cambios recibidos del celular");
-      if ($("#modal-foto").open) $("#modal-foto").close();
+      if (!$("#modal-foto").open) aviso("Cambios recibidos del celular");
+      if ($("#modal-foto").open && !(await api.estado_pedido())) { $("#modal-foto").close(); aviso("Comprobante recibido"); ultimo = n; return; }
     }
     ultimo = n;
   }, 2000);

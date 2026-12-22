@@ -503,6 +503,152 @@ class TestRapidoCorrector(Base):
         self.assertEqual((p["tipo"], p["refs"], p["stock"]), ("Vidrio", ["iPhone 13", "iPhone 14"], 6))
 
 
+# ------------------------------------------------------------------ errores humanos, deshacer y comprobantes en Rápido
+class TestRapidoSeguro(Base):
+    def rapido(self, nombre="Estuche iPhone 15", precio=45000):
+        r = self.api.rapido_guardar_producto({"nombre": nombre, "precio": precio})
+        self.assertTrue(r["ok"], r)
+        return r["id"]
+
+    def vender(self, rid, metodo="Nequi", origen="rapido", precio=45000):
+        r = self.api.rapido_registrar_venta([{"origen": origen, "id": rid, "precio": precio}], metodo)
+        self.assertTrue(r["ok"], r)
+        return r["id"]
+
+    def foto(self):
+        return app.FOTOS_DIR
+
+    def conteo(self):
+        with app.conectar() as con:
+            return tuple(con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("productos", "ventas", "entradas"))
+
+    def test_no_deja_quitar_un_producto_con_ventas_sin_pasar(self):
+        rid = self.rapido()
+        vid = self.vender(rid)
+        self.assertIn("sin pasar", self.api.rapido_eliminar_producto(rid)["error"])
+        # productos quitados con la versión anterior: siguen apareciendo para extraer
+        with app.conectar_rapido() as rc:
+            rc.execute("UPDATE productos SET activo=0 WHERE id=?", (rid,))
+        self.assertEqual([p["id"] for p in self.api.extraccion_productos()["productos"]], [rid])
+        self.assertEqual(self.api.pendientes_rapido()["productos"], 1)
+        r = self.api.extraer_productos([{"id": rid, "costo": 15000, "disponible": 0}])
+        self.assertEqual(r["ventas"], 1, r)
+        self.api.rapido_anular_venta(vid)  # ya pasó: no se anula aquí
+        rid2 = self.rapido("Cable", 10000)
+        self.api.rapido_anular_venta(self.vender(rid2))
+        self.assertTrue(self.api.rapido_eliminar_producto(rid2)["ok"], "con sus ventas anuladas sí se puede quitar")
+
+    def test_corrector_respeta_las_referencias_del_inventario(self):
+        pid = self.producto(tipo="Vidrio", refs=("A12",))
+        r = self.api.rapido_guardar_producto({"nombre": "vidrio samsung a12", "precio": 15000})
+        self.assertEqual((r["nombre"], r["refs"]), ("Vidrio A12", ["A12"]))
+        self.assertEqual(self.api.extraccion_productos()["productos"][0]["sugerido"], pid)
+        self.assertEqual(corrector.interpretar("vidrio note 13")["refs"], ["Note 13"])
+        self.assertEqual(corrector.interpretar("vidrio iphone 13", refs_conocidas=["13"])["refs"], ["iPhone 13"],
+                         "un número solo no se cambia por otra referencia")
+
+    def test_deshacer_la_ultima_extraccion_de_productos(self):
+        pid = self.producto(stock=4)
+        antes = self.conteo()
+        nuevo, sumar = self.rapido("Estuche A50", 30000), self.rapido("Vidrio A12", 15000)
+        self.vender(nuevo, precio=30000)
+        self.vender(sumar, precio=15000)
+        r = self.api.extraer_productos([{"id": nuevo, "tipo": "Estuche", "refs": ["A50"], "costo": 10000, "disponible": 2},
+                                        {"id": sumar, "principal_id": pid, "costo": 3500, "disponible": 3}])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.prod(pid)["stock"], 4 + 3)
+        u = self.api.ultima_extraccion()
+        self.assertEqual(u["resumen"], "1 nuevo · 1 sumado · 2 ventas")
+        d = self.api.deshacer_extraccion()
+        self.assertTrue(d["ok"], d)
+        self.assertEqual(self.conteo(), antes, "no queda nada de lo que creó")
+        self.assertEqual((self.prod(pid)["stock"], self.prod(pid)["costo"]), (4, 3000), "stock y costo como antes")
+        self.assertEqual(self.api.pendientes_rapido(), {"productos": 2, "ventas": 2}, "en Rápido vuelve a quedar por pasar")
+        self.assertIsNone(self.api.ultima_extraccion())
+        self.assertFalse(self.api.deshacer_extraccion()["ok"])
+        r = self.api.extraer_productos([{"id": nuevo, "tipo": "Estuche", "refs": ["A50"], "costo": 11000, "disponible": 2}])
+        self.assertTrue(r["ok"] and r["ventas"] == 1, "se puede volver a pasar bien")
+
+    def test_no_deshace_si_despues_hubo_movimientos(self):
+        rid = self.rapido("Estuche A50", 30000)
+        r = self.api.extraer_productos([{"id": rid, "tipo": "Estuche", "refs": ["A50"], "costo": 10000, "disponible": 5}])
+        pid = r["ids"][0]
+        self.api.registrar_venta([{"id": pid, "cantidad": 1}], "", "Efectivo")
+        self.assertIn("a mano", self.api.deshacer_extraccion()["error"])
+        self.assertEqual(self.prod(pid)["stock"], 4)
+
+    def test_deshacer_extraccion_de_ventas(self):
+        pid = self.producto(stock=3)
+        self.vender(pid, origen="principal", precio=15000)
+        self.assertEqual(self.api.extraer_ventas([1])["importadas"], 1)
+        self.assertEqual(self.prod(pid)["stock"], 2)
+        self.assertTrue(self.api.deshacer_extraccion()["ok"])
+        self.assertEqual(self.prod(pid)["stock"], 3)
+        self.assertEqual(self.api.pendientes_rapido()["ventas"], 1)
+
+    def test_copia_de_seguridad_antes_de_extraer(self):
+        rid = self.rapido()
+        self.api.extraer_productos([{"id": rid, "costo": 10000, "disponible": 1}])
+        copias = list((app.DATA_DIR / "respaldos").iterdir())
+        self.assertEqual(len(copias), 1)
+        self.assertEqual(sorted(f.name for f in copias[0].iterdir()), ["inventario.db", "rapido.db"])
+
+    def test_comprobante_de_venta_rapida_pasa_con_su_foto(self):
+        rid = self.rapido()
+        vid = self.vender(rid, metodo="Nequi")
+        self.assertEqual(self.api.pedir_comprobante("rapido", vid)["clave"], f"rapido-{vid}")
+        movil = self.api.ventas_para_movil()
+        self.assertEqual(movil["pedido"]["id"], vid, "el celular abierto recibe el aviso")
+        self.assertEqual(movil["ventas"][0]["clave"], f"rapido-{vid}")
+        self.assertFalse(self.api.rapido_guardar_comprobante(vid, b"no es jpg")["ok"])
+        r = self.api.rapido_guardar_comprobante(vid, JPEG)
+        self.assertTrue(r["ok"])
+        self.assertIsNone(self.api.estado_pedido(), "al llegar la foto se quita el aviso")
+        self.assertEqual(self.api.rapido_ventas()[0]["comprobante"], r["comprobante"])
+        self.api.extraer_productos([{"id": rid, "costo": 15000, "disponible": 0}])
+        v = self.api.listar_ventas()[0]
+        self.assertTrue(v["comprobante"] and v["comprobante"] != r["comprobante"], "pasa con su propia copia de la foto")
+        self.assertEqual((self.foto() / v["comprobante"]).read_bytes(), JPEG)
+        self.assertEqual([x["clave"] for x in self.api.ventas_para_movil()["ventas"]], [f"principal-{v['id']}"],
+                         "en el celular ya sale una sola vez")
+
+    def test_comprobante_tomado_despues_de_pasar_la_venta(self):
+        rid = self.rapido()
+        vid = self.vender(rid)
+        self.api.extraer_productos([{"id": rid, "costo": 15000, "disponible": 0}])
+        self.api.rapido_guardar_comprobante(vid, JPEG)
+        self.assertTrue(self.api.listar_ventas()[0]["comprobante"], "también llega a la venta del inventario")
+
+    def test_anulada_despues_en_ventas(self):
+        rid = self.rapido()
+        vid = self.vender(rid)
+        self.api.extraer_productos([{"id": rid, "costo": 15000, "disponible": 1}])
+        self.api.anular_venta(self.api.listar_ventas()[0]["id"])
+        rv = next(v for v in self.api.rapido_ventas() if v["id"] == vid)
+        self.assertTrue(rv["anulada_principal"])
+
+    def test_qr_directo_al_comprobante(self):
+        self.api.puerto = 8765
+        self.assertTrue(self.api.info_movil(None, "rapido-7")["url"].endswith("&c=rapido-7"))
+        self.assertNotIn("&c=", self.api.info_movil(None, "rapido-7; borrar")["url"])
+
+    def test_el_celular_sube_el_comprobante_rapido(self):
+        import json as _json
+        import urllib.request
+        rid = self.rapido()
+        vid = self.vender(rid)
+        self.api.iniciar_servidor()
+        base = f"http://127.0.0.1:{self.api.puerto}"
+        req = urllib.request.Request(f"{base}/api/comprobante?o=rapido&id={vid}", data=JPEG, method="POST",
+                                     headers={"X-Token": self.api.token, "Content-Type": "image/jpeg"})
+        self.assertTrue(_json.loads(urllib.request.urlopen(req, timeout=5).read())["ok"])
+        self.assertTrue(self.api.rapido_ventas()[0]["comprobante"])
+        self.api.pedir_comprobante("rapido", vid)
+        estado = _json.loads(urllib.request.urlopen(urllib.request.Request(
+            f"{base}/api/version-ventas", headers={"X-Token": self.api.token}), timeout=5).read())
+        self.assertEqual(estado["pedido"]["clave"], f"rapido-{vid}")
+
+
 class TestActualizador(unittest.TestCase):
     def test_comparar_versiones(self):
         self.assertGreater(app._version_tuple("v1.2.1"), app._version_tuple("1.2.0"))

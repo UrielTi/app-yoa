@@ -51,9 +51,22 @@
   #msg { position:fixed; left:16px; right:16px; bottom:20px; padding:14px; border-radius:12px; background:var(--t); color:var(--f); text-align:center; opacity:0; transition:.25s; pointer-events:none; z-index:10; }
   #msg.ver { opacity:1; } #msg.mal { background:var(--mal); color:#fff; }
   .vacio { color:var(--t2); text-align:center; padding:20px; display:block; }
+  /* aviso de la PC: «toma la foto del comprobante» */
+  #pedido { position:sticky; top:0; z-index:6; margin:10px 0 0; padding:14px; border-radius:14px; background:var(--a); color:#fff; box-shadow:0 8px 24px rgba(0,0,0,.25); }
+  #pedido[hidden] { display:none; }
+  #pedido b { display:block; font-size:17px; margin-bottom:2px; }
+  #pedido .det { font-size:14px; opacity:.95; }
+  #pedido .barra button { background:#fff; color:var(--a); }
+  #pedido .barra button.sec { background:transparent; color:#fff; border:1px solid rgba(255,255,255,.6); }
+  .rapido { color:var(--av); font-weight:700; }
 </style>
 </head>
 <body>
+<div id="pedido" hidden>
+  <b>📷 ¿Foto del comprobante?</b>
+  <div class="det" id="pedido-det"></div>
+  <div class="barra"><button id="pedido-si">Tomar foto</button><button class="sec" id="pedido-no">Ahora no</button></div>
+</div>
 <nav class="tabs" id="tabs">
   <button data-tab="productos" class="activo">📷 Productos</button>
   <button data-tab="ventas">🧾 Ventas <span class="badge" id="badge"></span></button>
@@ -68,7 +81,7 @@
 
 <!-- VENTAS: comprobantes de transferencia -->
 <section id="tab-ventas" hidden>
-  <p class="meta">Las ventas registradas en la PC aparecen aquí solas. Toca una para tomarle foto al comprobante.</p>
+  <p class="meta">Las ventas de la PC y de Rápido aparecen aquí solas. Toca una para tomarle foto al comprobante.</p>
   <ul id="ventas"></ul>
 </section>
 
@@ -111,7 +124,10 @@ let elegido = null;   // {modo:"producto"|"nuevo"|"comprobante", id, nombre}
 let blob = null;
 let ventas = [];
 let versionVentas = null;
-let vistas = new Set();   // ids ya mostrados, para resaltar las ventas nuevas
+let vistas = new Set();   // claves ya mostradas, para resaltar las ventas nuevas
+let pedido = null;        // comprobante que la PC está esperando
+let pedidoVisto = "";     // «Ahora no»: no volver a mostrar ese mismo aviso
+const titulo = (v) => `${v.origen === "rapido" ? "Venta rápida" : "Venta"} #${v.id} · ${dinero(v.total)} · ${v.metodo}`;
 
 function aviso(t, mal) {
   const m = $("#msg"); m.textContent = t; m.className = "ver" + (mal ? " mal" : "");
@@ -146,12 +162,13 @@ async function cargarVentas() {
     if (r.status === 401) { $("#ventas").innerHTML = '<li class="vacio">Enlace caducado. Escanea de nuevo el QR de la PC.</li>'; return; }
     const d = await r.json();
     versionVentas = d.version;
-    const nuevas = vistas.size ? d.ventas.filter((v) => !vistas.has(v.id)) : [];
+    const nuevas = vistas.size ? d.ventas.filter((v) => !vistas.has(v.clave)) : [];
     ventas = d.ventas;
-    ventas.forEach((v) => vistas.add(v.id));
-    pintarVentas(new Set(nuevas.map((v) => v.id)));
-    if (nuevas.length) {
-      aviso(`🧾 Nueva venta #${nuevas[0].id} · ${dinero(nuevas[0].total)} · ${nuevas[0].metodo}`);
+    ventas.forEach((v) => vistas.add(v.clave));
+    pintarVentas(new Set(nuevas.map((v) => v.clave)));
+    mostrarPedido(d.pedido);
+    if (nuevas.length && !d.pedido) {
+      aviso(`🧾 Nueva ${titulo(nuevas[0]).replace(/^Venta/, "venta")}`);
       navigator.vibrate?.(150);
     }
   } catch { /* sin conexión: se reintenta en el siguiente ciclo */ }
@@ -161,27 +178,50 @@ function pintarVentas(nuevas = new Set()) {
   const n = ventas.filter(pendiente).length;
   $("#badge").textContent = n || "";
   $("#ventas").innerHTML = ventas.length ? ventas.map((v) => `
-    <li class="venta ${pendiente(v) ? "pendiente" : ""} ${v.anulada ? "anulada" : ""} ${nuevas.has(v.id) ? "nueva" : ""}" data-vid="${v.id}">
-      <div class="cab"><b>${dinero(v.total)}</b><span class="meta">#${v.id} · ${hora(v.fecha)}</span></div>
+    <li class="venta ${pendiente(v) ? "pendiente" : ""} ${v.anulada ? "anulada" : ""} ${nuevas.has(v.clave) ? "nueva" : ""}" data-vid="${v.clave}">
+      <div class="cab"><b>${dinero(v.total)}</b><span class="meta">${v.origen === "rapido" ? '<span class="rapido">⚡ Rápido</span> ' : ""}#${v.id} · ${hora(v.fecha)}</span></div>
       <div class="det">${v.items.map(esc).join("<br>")}</div>
       <div class="pie">
         <span class="chip">${esc(v.metodo)}</span>
         ${v.anulada ? '<span class="meta">Anulada</span>'
-          : v.comprobante ? `<img class="comp-mini" src="/fotos/${v.comprobante}?t=${token}" alt=""><span class="estado-ok">✓ Comprobante</span><button class="sec" data-comp="${v.id}">Cambiar</button>`
-          : v.metodo === "Efectivo" ? `<button class="sec" data-comp="${v.id}">📷 Foto</button>`
-          : `<span class="estado-falta">Falta comprobante</span><button data-comp="${v.id}">📷 Tomar foto</button>`}
+          : v.comprobante ? `<img class="comp-mini" src="/fotos/${v.comprobante}?t=${token}" alt=""><span class="estado-ok">✓ Comprobante</span><button class="sec" data-comp="${v.clave}">Cambiar</button>`
+          : v.metodo === "Efectivo" ? `<button class="sec" data-comp="${v.clave}">📷 Foto</button>`
+          : `<span class="estado-falta">Falta comprobante</span><button data-comp="${v.clave}">📷 Tomar foto</button>`}
       </div>
     </li>`).join("") : '<li class="vacio">Aún no hay ventas.</li>';
 }
 
-// Se consulta cada 3 s si la PC registró o anuló ventas.
+// Cada 2 s: ¿la PC registró o anuló ventas? ¿está esperando la foto de un comprobante?
 setInterval(async () => {
   if (document.hidden) return;
   try {
     const d = await (await fetch("/api/version-ventas", { headers: H })).json();
     if (d.version !== versionVentas) cargarVentas();
+    mostrarPedido(d.pedido);
   } catch { /* PC apagada o fuera del Wi-Fi */ }
-}, 3000);
+}, 2000);
+
+/* Aviso arriba cuando la PC pide el comprobante (sin escanear nada si la app ya está abierta).
+   «Tomar foto» abre la cámara directo: en iPhone y Android solo se puede con un toque de la persona. */
+function mostrarPedido(p) {
+  const antes = pedido;
+  pedido = p || null;
+  const enToma = $("#toma").classList.contains("ver");
+  const ver = pedido && pedido.n !== pedidoVisto && !enToma;
+  $("#pedido").hidden = !ver;
+  if (!ver) return;
+  $("#pedido-det").textContent = titulo({ ...pedido, metodo: pedido.metodo || "" });
+  if (!antes || antes.n !== pedido.n) { navigator.vibrate?.([120, 80, 120]); window.scrollTo({ top: 0, behavior: "smooth" }); }
+}
+$("#pedido-si").onclick = () => {
+  if (!pedido) return;
+  const p = pedido;
+  pedidoVisto = p.n;
+  $("#pedido").hidden = true;
+  abrirToma({ modo: "comprobante", origen: p.origen, id: p.id, nombre: titulo(p) });
+  $("#archivo").click();   // abre la cámara en el mismo toque
+};
+$("#pedido-no").onclick = () => { if (pedido) pedidoVisto = pedido.n; $("#pedido").hidden = true; };
 document.addEventListener("visibilitychange", () => { if (!document.hidden) cargarVentas(); });
 
 // ---------------------------------------------------------------- captura de foto
@@ -224,8 +264,8 @@ $("#lista").addEventListener("click", (e) => { const li = e.target.closest("li[d
 $("#ventas").addEventListener("click", (e) => {
   const b = e.target.closest("[data-comp]") || e.target.closest("li.venta.pendiente");
   if (!b) return;
-  const v = ventas.find((x) => x.id === +(b.dataset.comp || b.dataset.vid));
-  if (v && !v.anulada) abrirToma({ modo: "comprobante", id: v.id, nombre: `Venta #${v.id} · ${dinero(v.total)} · ${v.metodo}` });
+  const v = ventas.find((x) => x.clave === (b.dataset.comp || b.dataset.vid));
+  if (v && !v.anulada) abrirToma({ modo: "comprobante", origen: v.origen, id: v.id, nombre: titulo(v) });
 });
 $("#nuevo").onclick = () => abrirToma({ modo: "nuevo" });
 $("#cancelar").onclick = cerrarToma;
@@ -245,11 +285,12 @@ $("#enviar").onclick = async () => {
       if (!r.ok) return aviso(r.error, true);
       id = r.id; elegido = { modo: "producto", id, nombre };   // si falla la foto, reintentar no duplica el producto
     }
-    const ruta = elegido.modo === "comprobante" ? "/api/comprobante?id=" : "/api/foto?id=";
+    const ruta = elegido.modo === "comprobante" ? `/api/comprobante?o=${elegido.origen || "principal"}&id=` : "/api/foto?id=";
     const r = await (await fetch(ruta + id, { method: "POST", headers: { ...H, "Content-Type": "image/jpeg" }, body: blob })).json();
     if (!r.ok) return aviso(r.error, true);
     aviso(elegido.modo === "comprobante" ? "✓ Comprobante enviado a la PC" : "✓ Foto enviada a la PC");
     cerrarToma();
+    if (elegido.modo === "comprobante") cargarVentas();
   } catch { aviso("Sin conexión con la PC. ¿Mismo Wi-Fi?", true); }
   finally { $("#enviar").disabled = false; }
 };
@@ -257,6 +298,18 @@ $("#enviar").onclick = async () => {
 // QR de "Registrar y tomar foto" en la PC: trae ?p=<id> y abre directo la foto de ese producto
 async function abrirDesdeQR() {
   const pid = +new URLSearchParams(location.search).get("p");
+  const comp = new URLSearchParams(location.search).get("c");
+  if (comp) {
+    history.replaceState(null, "", location.pathname + "?t=" + encodeURIComponent(token));
+    try {
+      const d = await (await fetch("/api/ventas", { headers: H })).json();
+      const v = d.ventas.find((x) => x.clave === comp);
+      if (!v) return aviso("No se encontró esa venta", true);
+      pedidoVisto = d.pedido?.n || "";
+      abrirToma({ modo: "comprobante", origen: v.origen, id: v.id, nombre: titulo(v) });
+    } catch { aviso("Sin conexión con la PC. ¿Mismo Wi-Fi?", true); }
+    return;
+  }
   if (!pid) return;
   history.replaceState(null, "", location.pathname + "?t=" + encodeURIComponent(token)); // recargar no la vuelve a abrir
   try {

@@ -179,6 +179,14 @@ CREATE TABLE IF NOT EXISTS venta_items (
     precio_unit  REAL NOT NULL,
     subtotal     REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS extracciones (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    fecha    TEXT NOT NULL,
+    clase    TEXT NOT NULL,      -- 'productos' o 'ventas'
+    resumen  TEXT NOT NULL,
+    datos    TEXT NOT NULL,      -- JSON con todo lo creado, para poder deshacerlo
+    deshecha INTEGER NOT NULL DEFAULT 0
+);
 CREATE INDEX IF NOT EXISTS ix_rventas_fecha ON ventas(fecha);
 CREATE INDEX IF NOT EXISTS ix_ritems_venta ON venta_items(venta_id);
 """
@@ -292,11 +300,14 @@ class Api:
             if "tipo" not in rcols:   # lo que detecta el corrector, para pasarlo fácil al inventario
                 rc.execute("ALTER TABLE productos ADD COLUMN tipo TEXT")
                 rc.execute("ALTER TABLE productos ADD COLUMN refs TEXT")
+            if "comprobante" not in [r["name"] for r in rc.execute("PRAGMA table_info(ventas)")]:
+                rc.execute("ALTER TABLE ventas ADD COLUMN comprobante TEXT")
         FOTOS_DIR.mkdir(parents=True, exist_ok=True)
         self.cambios = 0          # sube cada vez que el celular cambia algo; la UI lo consulta
         self.cambios_ventas = 0   # sube con cada venta nueva o anulada; el celular lo consulta
         self.puerto = None
         self._url_update = None
+        self.pedido = None        # comprobante que la PC está esperando: el celular abierto lo muestra como aviso
         self.token = self._leer_token()
 
     def _leer_token(self) -> str:
@@ -314,13 +325,16 @@ class Api:
     def ping(self):
         return self.cambios
 
-    def info_movil(self, pid: int | None = None):
-        """QR para abrir la página del celular. Con `pid`, el QR abre directo la foto de ese producto."""
+    def info_movil(self, pid: int | None = None, comprobante: str | None = None):
+        """QR para abrir la página del celular. Con `pid`, el QR abre directo la foto de ese producto;
+        con `comprobante` («rapido-5» o «principal-12»), la foto del comprobante de esa venta."""
         if not self.puerto:
             return {"ok": False, "error": "No se pudo abrir el servidor (puertos ocupados)"}
         url = f"http://{servidor.ip_local()}:{self.puerto}/m?t={self.token}"
         if pid:
             url += f"&p={int(pid)}"
+        if comprobante and re.fullmatch(r"(rapido|principal)-\d+", str(comprobante)):
+            url += f"&c={comprobante}"
         qr = segno.make(url, error="m").svg_inline(scale=5, border=2, dark="#000000", light="#ffffff")
         return {"ok": True, "url": url, "qr": qr,
                 "base": f"http://127.0.0.1:{self.puerto}", "token": self.token}
@@ -600,10 +614,11 @@ class Api:
 
     def _entrada(self, con, pid, cantidad, costo, nota, fecha=None):
         precio = con.execute("SELECT precio FROM productos WHERE id=?", (pid,)).fetchone()["precio"]
-        con.execute("INSERT INTO entradas (producto_id, cantidad, costo_unit, precio_unit, nota, fecha) VALUES (?,?,?,?,?,?)",
-                    (pid, cantidad, costo, precio, nota, fecha or ahora()))
+        eid = con.execute("INSERT INTO entradas (producto_id, cantidad, costo_unit, precio_unit, nota, fecha) VALUES (?,?,?,?,?,?)",
+                          (pid, cantidad, costo, precio, nota, fecha or ahora())).lastrowid
         con.execute("UPDATE productos SET stock = stock + ?, actualizado=? WHERE id=?",
                     (cantidad, ahora(), pid))
+        return eid
 
     def entrada_stock(self, pid: int, cantidad: int, costo=None, nota: str = ""):
         cantidad = int(cantidad or 0)
@@ -683,8 +698,69 @@ class Api:
             con.execute("UPDATE ventas SET comprobante=? WHERE id=?", (nombre, int(vid)))
             if v["comprobante"]:
                 (FOTOS_DIR / v["comprobante"]).unlink(missing_ok=True)
+        self._pedido_listo("principal", vid)
         self.cambios += 1
         return {"ok": True, "comprobante": nombre}
+
+    def rapido_guardar_comprobante(self, vid: int, datos: bytes):
+        """Comprobante de una venta rápida. Si la venta ya pasó al inventario, también se le pone allí."""
+        if not datos.startswith(b"\xff\xd8"):
+            return {"ok": False, "error": "La imagen debe ser JPEG"}
+        with conectar_rapido() as rc:
+            v = rc.execute("SELECT comprobante, principal_id FROM ventas WHERE id=?", (int(vid),)).fetchone()
+            if not v:
+                return {"ok": False, "error": "Venta no encontrada"}
+            nombre = f"rventa{int(vid)}_{uuid.uuid4().hex[:8]}.jpg"
+            (FOTOS_DIR / nombre).write_bytes(datos)
+            rc.execute("UPDATE ventas SET comprobante=? WHERE id=?", (nombre, int(vid)))
+            if v["comprobante"]:
+                (FOTOS_DIR / v["comprobante"]).unlink(missing_ok=True)
+        if v["principal_id"]:
+            self.guardar_comprobante(v["principal_id"], datos)
+        self._pedido_listo("rapido", vid)
+        self.cambios += 1
+        self.cambios_ventas += 1
+        return {"ok": True, "comprobante": nombre}
+
+    def pedir_comprobante(self, origen: str, vid: int):
+        """La PC muestra «¿foto del comprobante?»: el celular que tenga la app abierta recibe el aviso."""
+        origen = "rapido" if origen == "rapido" else "principal"
+        if origen == "rapido":
+            with conectar_rapido() as rc:
+                v = rc.execute("SELECT id, total, metodo_pago FROM ventas WHERE id=?", (int(vid),)).fetchone()
+        else:
+            with conectar() as con:
+                v = con.execute("SELECT id, total, metodo_pago FROM ventas WHERE id=?", (int(vid),)).fetchone()
+        if not v:
+            return {"ok": False, "error": "Venta no encontrada"}
+        self.pedido = {"origen": origen, "id": v["id"], "total": v["total"], "metodo": v["metodo_pago"] or "",
+                       "clave": f"{origen}-{v['id']}", "n": secrets.token_hex(4)}
+        return {"ok": True, **self.pedido}
+
+    def cancelar_pedido(self):
+        self.pedido = None
+        return {"ok": True}
+
+    def estado_pedido(self):
+        return self.pedido
+
+    def _pedido_listo(self, origen, vid):
+        if self.pedido and self.pedido["origen"] == origen and self.pedido["id"] == int(vid):
+            self.pedido = None
+
+    def ventas_para_movil(self, limite: int = 40):
+        """Ventas recientes de la PC y de Rápido (las rápidas ya pasadas salen una sola vez, como de la PC)."""
+        lista = [{"origen": "principal", "clave": f"principal-{v['id']}", "id": v["id"], "fecha": v["fecha"], "total": v["total"],
+                  "metodo": v.get("metodo_pago") or "Efectivo", "nota": v["nota"], "anulada": v["anulada"],
+                  "comprobante": v.get("comprobante"), "items": [f'{i["cantidad"]}× {i["nombre"]}' for i in v["items"]]}
+                 for v in self.listar_ventas("", limite)]
+        with conectar_rapido() as rc:
+            rapidas = self._r_ventas(rc, "principal_id IS NULL", (), limite)
+        lista += [{"origen": "rapido", "clave": f"rapido-{v['id']}", "id": v["id"], "fecha": v["fecha"], "total": v["total"],
+                   "metodo": v["metodo_pago"], "nota": v["nota"], "anulada": v["anulada"], "comprobante": v["comprobante"],
+                   "items": [f'{i["cantidad"]}× {i["nombre"]}' for i in v["items"]]} for v in rapidas]
+        lista.sort(key=lambda v: v["fecha"], reverse=True)
+        return {"version": self.cambios_ventas, "ventas": lista[:limite], "pedido": self.pedido}
 
     def metodos_pago(self):
         """Métodos fijos + los "otros" que ya se hayan usado (para autocompletar)."""
@@ -927,6 +1003,12 @@ class Api:
 
     def rapido_eliminar_producto(self, rid: int):
         with conectar_rapido() as rc:
+            n = rc.execute("""SELECT COUNT(DISTINCT v.id) FROM ventas v JOIN venta_items i ON i.venta_id = v.id
+                              WHERE i.origen = 'rapido' AND i.producto_id = ? AND v.anulada = 0 AND v.principal_id IS NULL""",
+                           (int(rid),)).fetchone()[0]
+            if n:
+                return {"ok": False, "error": f"Tiene {n} venta{'s' if n != 1 else ''} sin pasar al inventario: pásalo primero "
+                                             "(Inventario → Extraer de Rápido) o anula esas ventas"}
             rc.execute("UPDATE productos SET activo=0, actualizado=? WHERE id=?", (ahora(), int(rid)))
         return {"ok": True}
 
@@ -971,6 +1053,7 @@ class Api:
             for origen, pid, nombre, cant, lista, precio in lineas:
                 rc.execute("""INSERT INTO venta_items (venta_id, origen, producto_id, nombre, cantidad, precio_lista, precio_unit, subtotal)
                               VALUES (?,?,?,?,?,?,?,?)""", (vid, origen, pid, nombre, cant, lista, precio, round(precio * cant, 2)))
+        self.cambios_ventas += 1
         return {"ok": True, "id": vid, "total": total}
 
     def rapido_anular_venta(self, vid: int):
@@ -981,14 +1064,22 @@ class Api:
             if v["principal_id"]:
                 return {"ok": False, "error": f"Ya se pasó al inventario principal (venta #{v['principal_id']}): anúlala en Ventas"}
             rc.execute("UPDATE ventas SET anulada=1 WHERE id=?", (v["id"],))
+        self.cambios_ventas += 1
         return {"ok": True}
 
     @staticmethod
     def _r_ventas(rc, where="1=1", args=(), limite=500):
         ventas = filas(rc.execute(f"SELECT * FROM ventas WHERE {where} ORDER BY fecha DESC, id DESC LIMIT ?", (*args, int(limite))))
+        anuladas = set()
+        ids = [v["principal_id"] for v in ventas if v["principal_id"]]
+        if ids:
+            with conectar() as con:
+                anuladas = {r[0] for r in con.execute(
+                    f"SELECT id FROM ventas WHERE anulada = 1 AND id IN ({','.join('?' * len(ids))})", ids)}
         for v in ventas:
             v["items"] = filas(rc.execute("SELECT * FROM venta_items WHERE venta_id=? ORDER BY id", (v["id"],)))
             v["extraida"] = bool(v["principal_id"])
+            v["anulada_principal"] = v["principal_id"] in anuladas   # se anuló después en Ventas
         return ventas
 
     def rapido_ventas(self, q: str = "", limite: int = 100):
@@ -1005,7 +1096,7 @@ class Api:
         with conectar_rapido() as rc:
             ventas = self._r_ventas(rc, "fecha >= ? AND fecha < ? AND anulada = 0", (desde, hasta), 100000)
             registrados = rc.execute("SELECT COUNT(*) FROM productos WHERE creado >= ? AND creado < ?", (desde, hasta)).fetchone()[0]
-            prod_pend = rc.execute("SELECT COUNT(*) FROM productos WHERE activo=1 AND principal_id IS NULL").fetchone()[0]
+            prod_pend = rc.execute("SELECT COUNT(*) FROM productos WHERE (activo = 1 OR id IN (SELECT i.producto_id FROM venta_items i JOIN ventas v ON v.id = i.venta_id WHERE i.origen = 'rapido' AND v.anulada = 0 AND v.principal_id IS NULL)) AND principal_id IS NULL").fetchone()[0]
             vent_pend = rc.execute("SELECT COUNT(*) FROM ventas WHERE anulada=0 AND principal_id IS NULL").fetchone()[0]
         total = sum(v["total"] for v in ventas)
         metodos, top, dias = {}, {}, {}
@@ -1059,7 +1150,7 @@ class Api:
         """Productos rápidos registrados entre dos fechas (inclusive), con lo que ya se vendió de cada uno."""
         d, h = self._rango_fechas(desde, hasta)
         with conectar_rapido() as rc, conectar() as con:
-            prods = self._r_productos(rc, con, "activo = 1 AND creado >= ? AND creado < ?" +
+            prods = self._r_productos(rc, con, "(activo = 1 OR id IN (SELECT i.producto_id FROM venta_items i JOIN ventas v ON v.id = i.venta_id WHERE i.origen = 'rapido' AND v.anulada = 0 AND v.principal_id IS NULL)) AND creado >= ? AND creado < ?" +
                                       ("" if incluir_extraidos else " AND principal_id IS NULL"), (d, h))
             principal = self._productos_con_refs(con)
         clave = lambda tipo, refs: (normalizar(" ".join(str(tipo).split())), tuple(sorted(normalizar(" ".join(str(x).split())) for x in refs)))
@@ -1080,7 +1171,7 @@ class Api:
         if not lista:
             return {"ok": False, "error": "Elige al menos un producto"}
         with conectar_rapido() as rc:
-            rps = {r["id"]: dict(r) for r in rc.execute("SELECT * FROM productos WHERE activo = 1")}
+            rps = {r["id"]: dict(r) for r in rc.execute("SELECT * FROM productos WHERE (activo = 1 OR id IN (SELECT i.producto_id FROM venta_items i JOIN ventas v ON v.id = i.venta_id WHERE i.origen = 'rapido' AND v.anulada = 0 AND v.principal_id IS NULL))")}
             vend = self._r_vendidos(rc)
         plan, claves = [], set()
         with conectar() as con:
@@ -1127,31 +1218,51 @@ class Api:
                         return {"ok": False, "error": f"Dos productos quedarían iguales («{tipo}»): cambia las referencias o súmalos al mismo"}
                     claves.add(clave)
                 plan.append((rp, costo, disponible, vendidos, destino, tipo, refs, precio))
+        self._respaldar("antes-de-extraer")
         enlazados, creados, sumados = {}, 0, 0
-        for rp, costo, disponible, vendidos, destino, tipo, refs, precio in plan:
-            if destino:
-                pid = destino
-                sumados += 1
-            else:
-                r = self.guardar_producto({"tipo": tipo, "refs": refs, "costo": costo, "precio": precio, "stock_min": 0})
-                if not r["ok"]:
-                    return {"ok": False, "error": f"«{rp['nombre']}»: {r['error']}", "parcial": True}
-                pid = r["id"]
-                creados += 1
-            nota = "Desde Rápido" + (f" · {vendidos} ya vendido{'s' if vendidos != 1 else ''} allí" if vendidos else "")
-            with conectar() as con:
-                self._entrada(con, pid, disponible + vendidos, costo, nota, fecha=rp["creado"])
-                con.execute("UPDATE productos SET costo=? WHERE id=?", (costo, pid))
-            with conectar_rapido() as rc:
-                rc.execute("UPDATE productos SET principal_id=?, extraido_en=? WHERE id=?", (pid, ahora(), rp["id"]))
-            enlazados[rp["id"]] = pid
-        # sus ventas pasan solas (las que ya tienen todos sus productos en el inventario principal)
-        with conectar_rapido() as rc:
-            ids = [r[0] for r in rc.execute(
-                f"""SELECT DISTINCT v.id FROM ventas v JOIN venta_items i ON i.venta_id = v.id
-                    WHERE v.anulada = 0 AND v.principal_id IS NULL AND i.origen = 'rapido'
-                      AND i.producto_id IN ({",".join("?" * len(enlazados))}) ORDER BY v.fecha, v.id""", list(enlazados))]
-        res = self.extraer_ventas(ids, solo_listas=True) if ids else {"importadas": 0, "omitidas": []}
+        log = {"creados": [], "entradas": [], "costos_previos": {}, "rapidos": [], "ventas": [], "archivos": []}
+        error = None
+        try:
+            for rp, costo, disponible, vendidos, destino, tipo, refs, precio in plan:
+                if destino:
+                    pid = destino
+                    with conectar() as con:
+                        log["costos_previos"][str(pid)] = con.execute("SELECT costo FROM productos WHERE id=?", (pid,)).fetchone()[0]
+                    sumados += 1
+                else:
+                    r = self.guardar_producto({"tipo": tipo, "refs": refs, "costo": costo, "precio": precio, "stock_min": 0})
+                    if not r["ok"]:
+                        error = f"«{rp['nombre']}»: {r['error']}"
+                        break
+                    pid = r["id"]
+                    log["creados"].append(pid)
+                    creados += 1
+                nota = "Desde Rápido" + (f" · {vendidos} ya vendido{'s' if vendidos != 1 else ''} allí" if vendidos else "")
+                with conectar() as con:
+                    log["entradas"].append(self._entrada(con, pid, disponible + vendidos, costo, nota, fecha=rp["creado"]))
+                    con.execute("UPDATE productos SET costo=? WHERE id=?", (costo, pid))
+                with conectar_rapido() as rc:
+                    rc.execute("UPDATE productos SET principal_id=?, extraido_en=? WHERE id=?", (pid, ahora(), rp["id"]))
+                log["rapidos"].append(rp["id"])
+                enlazados[rp["id"]] = pid
+            # sus ventas pasan solas (las que ya tienen todos sus productos en el inventario principal)
+            res = {"importadas": 0, "omitidas": []}
+            if enlazados:
+                with conectar_rapido() as rc:
+                    ids = [r[0] for r in rc.execute(
+                        f"""SELECT DISTINCT v.id FROM ventas v JOIN venta_items i ON i.venta_id = v.id
+                            WHERE v.anulada = 0 AND v.principal_id IS NULL AND i.origen = 'rapido'
+                              AND i.producto_id IN ({",".join("?" * len(enlazados))}) ORDER BY v.fecha, v.id""", list(enlazados))]
+                if ids:
+                    res = self._pasar_ventas(ids, log)
+        finally:
+            if log["rapidos"] or log["ventas"]:
+                partes = [f"{creados} nuevo{'s' if creados != 1 else ''}" if creados else "",
+                          f"{sumados} sumado{'s' if sumados != 1 else ''}" if sumados else "",
+                          f"{len(log['ventas'])} venta{'s' if len(log['ventas']) != 1 else ''}" if log["ventas"] else ""]
+                self._anotar_extraccion("productos", " · ".join(x for x in partes if x), log)
+        if error:
+            return {"ok": False, "error": error, "parcial": True}
         return {"ok": True, "creados": creados, "sumados": sumados, "ventas": res["importadas"],
                 "ventas_pendientes": len(res["omitidas"]), "ids": list(enlazados.values())}
 
@@ -1184,9 +1295,20 @@ class Api:
         return {"ventas": ventas, "desde": d, "hasta": (dt.date.fromisoformat(h) - dt.timedelta(days=1)).isoformat()}
 
     def extraer_ventas(self, ids: list, solo_listas: bool = False):
-        """Pasa ventas rápidas al principal con su fecha original; descuentan stock y quedan en reportes."""
+        """Pasa ventas rápidas al principal con su fecha original (y su comprobante); descuentan stock y quedan en reportes."""
         if not ids:
             return {"ok": False, "error": "Elige al menos una venta"}
+        self._respaldar("antes-de-extraer-ventas")
+        log = {"creados": [], "entradas": [], "costos_previos": {}, "rapidos": [], "ventas": [], "archivos": []}
+        try:
+            res = self._pasar_ventas(ids, log)
+        finally:
+            if log["ventas"]:
+                n = len(log["ventas"])
+                self._anotar_extraccion("ventas", f"{n} venta{'s' if n != 1 else ''}", log)
+        return res
+
+    def _pasar_ventas(self, ids, log):
         importadas, omitidas = 0, []
         with conectar_rapido() as rc:
             ventas = self._r_ventas(rc, f"id IN ({','.join('?' * len(ids))}) AND anulada = 0 AND principal_id IS NULL",
@@ -1211,17 +1333,110 @@ class Api:
                     con.execute("""INSERT INTO venta_items (venta_id, producto_id, nombre, cantidad, precio_unit, costo_unit, subtotal)
                                    VALUES (?,?,?,?,?,?,?)""", (nid, p["id"], p["nombre_completo"], i["cantidad"], i["precio_unit"], p["costo"], i["subtotal"]))
                     con.execute("UPDATE productos SET stock = stock - ?, actualizado=? WHERE id=?", (i["cantidad"], ahora(), p["id"]))
+                if v.get("comprobante") and (FOTOS_DIR / v["comprobante"]).is_file():
+                    copia = f"venta{nid}_{uuid.uuid4().hex[:8]}.jpg"   # copia propia: cambiarla en Ventas no borra la de Rápido
+                    (FOTOS_DIR / copia).write_bytes((FOTOS_DIR / v["comprobante"]).read_bytes())
+                    con.execute("UPDATE ventas SET comprobante=? WHERE id=?", (copia, nid))
+                    log["archivos"].append(copia)
                 con.commit()
                 rc.execute("UPDATE ventas SET principal_id=?, extraida_en=? WHERE id=?", (nid, ahora(), v["id"]))
+                log["ventas"].append([v["id"], nid])
                 importadas += 1
         if importadas:
             self.cambios_ventas += 1
         return {"ok": True, "importadas": importadas, "omitidas": omitidas}
 
+    # ---------- copia de seguridad, bitácora y deshacer
+    def _respaldar(self, motivo: str):
+        """Copia las dos bases antes de algo grande. Se guardan las 15 últimas en datos/respaldos."""
+        try:
+            destino = DATA_DIR / "respaldos" / f"{dt.datetime.now():%Y-%m-%d_%H%M%S}_{motivo}"
+            destino.mkdir(parents=True, exist_ok=True)
+            for origen, nombre in ((conectar, "inventario.db"), (conectar_rapido, "rapido.db")):
+                fuente = origen()
+                copia = sqlite3.connect(destino / nombre)
+                with copia:
+                    fuente.backup(copia)
+                copia.close()
+                fuente.close()
+            viejas = sorted((DATA_DIR / "respaldos").iterdir())[:-15]
+            for d in viejas:
+                for f in d.iterdir():
+                    f.unlink(missing_ok=True)
+                d.rmdir()
+            return destino
+        except OSError:
+            return None   # sin espacio o sin permiso: no impedir el trabajo
+
+    def _anotar_extraccion(self, clase, resumen, log):
+        with conectar_rapido() as rc:
+            rc.execute("INSERT INTO extracciones (fecha, clase, resumen, datos) VALUES (?,?,?,?)",
+                       (ahora(), clase, resumen, json.dumps(log)))
+
+    def ultima_extraccion(self):
+        with conectar_rapido() as rc:
+            r = rc.execute("SELECT id, fecha, clase, resumen FROM extracciones WHERE deshecha = 0 ORDER BY id DESC LIMIT 1").fetchone()
+        return dict(r) if r else None
+
+    def deshacer_extraccion(self):
+        """Deshace la última extracción: borra lo que creó en el inventario y todo vuelve a quedar «por pasar» en Rápido.
+        Solo si después no hubo otros movimientos con esos productos."""
+        with conectar_rapido() as rc:
+            e = rc.execute("SELECT * FROM extracciones WHERE deshecha = 0 ORDER BY id DESC LIMIT 1").fetchone()
+        if not e:
+            return {"ok": False, "error": "No hay ninguna extracción para deshacer"}
+        log = json.loads(e["datos"])
+        ventas = [nid for _, nid in log["ventas"]]
+        with conectar() as con:
+            q = lambda xs: ",".join("?" * len(xs)) or "-1"   # lista vacía: un id que nunca existe
+            # ¿hubo movimientos propios después? (ventas o entradas de esos productos que no vienen de esta extracción)
+            pids = set(log["creados"]) | {int(k) for k in log["costos_previos"]}
+            if pids:
+                otra_venta = con.execute(
+                    f"""SELECT 1 FROM venta_items WHERE producto_id IN ({q(pids)}) AND venta_id NOT IN ({q(ventas)}) AND venta_id IN
+                        (SELECT id FROM ventas WHERE fecha >= ?) LIMIT 1""", [*pids, *ventas, e["fecha"]]).fetchone()
+                otra_entrada = con.execute(
+                    f"SELECT 1 FROM entradas WHERE producto_id IN ({q(pids)}) AND id NOT IN ({q(log['entradas'])}) AND id > ? LIMIT 1",
+                    [*pids, *log["entradas"], max(log["entradas"] or [0])]).fetchone()
+                if otra_venta or otra_entrada:
+                    return {"ok": False, "error": "Después de pasarlos ya hubo ventas o entradas con esos productos en el inventario. "
+                                                 "Corrígelo a mano (Stock o anular la venta) para no descuadrar."}
+            self._respaldar("antes-de-deshacer")
+            for nid in ventas:
+                v = con.execute("SELECT anulada FROM ventas WHERE id=?", (nid,)).fetchone()
+                if v and not v["anulada"]:
+                    for it in con.execute("SELECT producto_id, cantidad FROM venta_items WHERE venta_id=?", (nid,)).fetchall():
+                        con.execute("UPDATE productos SET stock = stock + ? WHERE id=?", (it["cantidad"], it["producto_id"]))
+                con.execute("DELETE FROM venta_items WHERE venta_id=?", (nid,))
+                con.execute("DELETE FROM ventas WHERE id=?", (nid,))
+            for eid in log["entradas"]:
+                en = con.execute("SELECT producto_id, cantidad FROM entradas WHERE id=?", (eid,)).fetchone()
+                if en:
+                    con.execute("UPDATE productos SET stock = stock - ? WHERE id=?", (en["cantidad"], en["producto_id"]))
+                    con.execute("DELETE FROM entradas WHERE id=?", (eid,))
+            for pid, costo in log["costos_previos"].items():
+                con.execute("UPDATE productos SET costo=? WHERE id=?", (costo, int(pid)))
+            for pid in log["creados"]:
+                foto = con.execute("SELECT foto FROM productos WHERE id=?", (pid,)).fetchone()
+                con.execute("DELETE FROM producto_refs WHERE producto_id=?", (pid,))
+                con.execute("DELETE FROM productos WHERE id=?", (pid,))
+                if foto and foto["foto"]:
+                    (FOTOS_DIR / foto["foto"]).unlink(missing_ok=True)
+        for f in log["archivos"]:
+            (FOTOS_DIR / f).unlink(missing_ok=True)
+        with conectar_rapido() as rc:
+            for rid in log["rapidos"]:
+                rc.execute("UPDATE productos SET principal_id=NULL, extraido_en=NULL WHERE id=?", (rid,))
+            for rvid, _ in log["ventas"]:
+                rc.execute("UPDATE ventas SET principal_id=NULL, extraida_en=NULL WHERE id=?", (rvid,))
+            rc.execute("UPDATE extracciones SET deshecha=1 WHERE id=?", (e["id"],))
+        self.cambios_ventas += 1
+        return {"ok": True, "resumen": e["resumen"], "clase": e["clase"]}
+
     def pendientes_rapido(self):
         """Para las insignias de los botones «Extraer» del inventario y ventas."""
         with conectar_rapido() as rc:
-            return {"productos": rc.execute("SELECT COUNT(*) FROM productos WHERE activo=1 AND principal_id IS NULL").fetchone()[0],
+            return {"productos": rc.execute("SELECT COUNT(*) FROM productos WHERE (activo = 1 OR id IN (SELECT i.producto_id FROM venta_items i JOIN ventas v ON v.id = i.venta_id WHERE i.origen = 'rapido' AND v.anulada = 0 AND v.principal_id IS NULL)) AND principal_id IS NULL").fetchone()[0],
                     "ventas": rc.execute("SELECT COUNT(*) FROM ventas WHERE anulada=0 AND principal_id IS NULL").fetchone()[0]}
 
     def tablero(self):
