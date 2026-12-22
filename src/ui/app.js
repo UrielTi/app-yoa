@@ -200,13 +200,14 @@ function irA(vista) {
   $$(".nav button[data-vista]").forEach((b) => b.classList.toggle("activo", b.dataset.vista === vista));
   $$(".vista").forEach((v) => v.classList.toggle("activa", v.id === "v-" + vista));
   refrescar();
-  const foco = { inventario: "#buscar-prod", ventas: "#buscar-venta" }[vista];
+  const foco = { inventario: "#buscar-prod", ventas: "#buscar-venta", rapido: R.tab === "inicio" ? "#r-buscar" : null }[vista];
   if (foco) $(foco).focus();
 }
 
 async function refrescar() {
-  const tareas = { inicio: pintarInicio, inventario: pintarInventario, registros: pintarRegistros, ventas: pintarVentas, reportes: pintarReportes };
+  const tareas = { inicio: pintarInicio, inventario: pintarInventario, registros: pintarRegistros, ventas: pintarVentas, reportes: pintarReportes, rapido: pintarRapido };
   cargarListas();
+  actualizarPendientes();
   await tareas[estado.vista]();
 }
 
@@ -641,7 +642,7 @@ async function pintarVentas() {
   const ventas = await api.listar_ventas(estado.qHist, 200);
   $("#historial").innerHTML = ventas.length ? ventas.map((v) => `
     <li class="${v.anulada ? "anulada" : ""}">
-      <div class="fila"><span><span class="meta">#${v.id} · ${fechaCorta(v.fecha)}</span></span>
+      <div class="fila"><span><span class="meta">#${v.id} · ${fechaCorta(v.fecha)}</span>${v.rapido_id ? ` <span class="chip rapido" title="Vino del modo Rápido (venta rápida #${v.rapido_id})">${ico("zap")} Rápido</span>` : ""}</span>
         <span><strong>${dinero(v.total)}</strong>${v.anulada ? ' <span class="chip">anulada</span>' : ` <button class="link peligro" data-anular="${v.id}" title="Anular y devolver stock">Anular</button>`}</span></div>
       <div>${v.items.map((i) => `${i.cantidad}× ${esc(i.nombre)}`).join(" · ")}</div>
       ${v.descuento > 0 ? `<div class="meta">Descuento −${dinero(v.descuento)} (antes ${dinero(v.total + v.descuento)})</div>` : ""}
@@ -1021,6 +1022,7 @@ window.addEventListener("pywebviewready", async () => {
   ponerIconos();
   enlazar();
   enlazarExtras();
+  enlazarRapido();
   api.version().then((v) => ($("#version").textContent = "v" + v));
   estado.movil = await api.info_movil();
   await cargarListas();

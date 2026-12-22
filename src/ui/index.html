@@ -14,6 +14,7 @@
   <button data-vista="ventas" data-ico="shopping-cart">Ventas</button>
   <button data-vista="reportes" data-ico="chart-column">Reportes</button>
   <button data-vista="registros" data-ico="clipboard-list">Registros</button>
+  <button data-vista="rapido" data-ico="zap" class="nav-rapido" title="Modo rápido: registrar y vender sin cantidades (base aparte)">Rápido</button>
   <div class="nav-pie">
     <button id="abrir-movil" data-ico="smartphone">Celular</button>
     <button id="tema" title="Cambiar tema" data-ico="sun-moon">Tema</button>
@@ -54,6 +55,7 @@
     <header>
       <h1>Inventario</h1>
       <input class="buscar" id="buscar-prod" placeholder="Buscar por tipo, referencia (A12) o código…  (Ctrl+F)">
+      <button id="extraer-prod" data-ico="arrow-down-to-line" title="Pasar al inventario los productos registrados en Rápido">Extraer de Rápido <span class="insignia" id="badge-prod" hidden></span></button>
       <button id="nuevo-tipo" data-ico="plus">Tipo</button>
       <button class="primario" id="nuevo-prod" data-ico="plus">Producto</button>
     </header>
@@ -81,7 +83,8 @@
 
   <!-- VENTAS -->
   <section id="v-ventas" class="vista">
-    <header><h1>Ventas</h1></header>
+    <header><h1>Ventas</h1>
+      <button id="extraer-ventas" data-ico="arrow-down-to-line" title="Pasar al historial las ventas hechas en Rápido">Extraer ventas de Rápido <span class="insignia" id="badge-ventas" hidden></span></button></header>
     <div class="grid2 ventas">
       <div class="panel">
         <h2>Nueva venta <span class="sub-h2">· agrega varios productos para un pack</span></h2>
@@ -121,6 +124,109 @@
         <input class="buscar" id="buscar-hist" placeholder="Buscar por producto, método (nequi), nota, fecha (2026-12) o #id…">
         <ul class="lista historial" id="historial"></ul>
       </div>
+    </div>
+  </section>
+
+  <!-- RÁPIDO: modo aparte con base propia (rapido.db); el inventario principal solo se lee -->
+  <section id="v-rapido" class="vista">
+    <header>
+      <h1 class="rapido-tit" data-ico="zap">Rápido</h1>
+      <span class="r-aparte" title="Lo que hagas aquí no cambia el inventario principal hasta que lo extraigas desde Inventario o Ventas">Base aparte · no cambia tu inventario</span>
+    </header>
+    <div class="segmentado r-tabs" id="r-tabs">
+      <button data-t="inicio" class="activo">Inicio rápido</button>
+      <button data-t="inventario">Inventario rápido</button>
+      <button data-t="registro">Registro rápido</button>
+      <button data-t="metricas">Métricas rápidas</button>
+    </div>
+    <p class="r-pend" id="r-pend" hidden></p>
+
+    <div class="r-tab activa" id="rt-inicio">
+      <div class="grid2 ventas">
+        <div class="panel">
+          <h2>Vender <span class="sub-h2">· toca un producto; el precio se puede cambiar</span></h2>
+          <input class="buscar" id="r-buscar" placeholder="Busca el producto…  (Enter agrega el marcado)" autocomplete="off">
+          <ul class="sugerencias r-sug" id="r-sug"></ul>
+          <table class="carrito">
+            <thead><tr><th>Producto</th><th class="n">Precio</th><th class="n">Cant.</th><th class="n">Subtotal</th><th></th></tr></thead>
+            <tbody id="r-carrito"></tbody>
+          </table>
+          <p class="vacio" id="r-carrito-vacio">Aún no hay productos en esta venta.</p>
+          <div class="campo-pago">
+            <label>Método de pago *</label>
+            <div class="metodos" id="r-metodos">
+            <button type="button" data-m="Efectivo" data-ico="banknote">Efectivo</button>
+            <button type="button" data-m="Nequi">Nequi</button>
+            <button type="button" data-m="Nu">Nu</button>
+            <button type="button" data-m="Bancolombia">Bancolombia</button>
+            <button type="button" data-m="otra">Otra…</button>
+            </div>
+            <input id="r-metodo-otro" list="lista-metodos" placeholder="¿Cuál? Ej.: Daviplata, tarjeta…" hidden autocomplete="off">
+          </div>
+          <input id="r-nota" placeholder="Nota (opcional): cliente, teléfono…">
+          <div class="descuento">
+            <button type="button" class="link" id="r-abrir-desc" data-ico="percent">Aplicar descuento</button>
+            <div class="desc-campo" id="r-desc-campo" hidden>
+              <label for="r-desc-monto">Descuento $</label>
+              <input type="number" id="r-desc-monto" min="0" step="any" placeholder="Ej.: 5000">
+              <button type="button" class="link peligro" id="r-quitar-desc" title="Quitar descuento" data-ico="x"></button>
+            </div>
+          </div>
+          <div class="desglose" id="r-desglose" hidden><span>Subtotal <b id="r-subtotal"></b></span><span>Descuento <b id="r-desc"></b></span></div>
+          <div class="total-fila"><span>Total</span><strong id="r-total">$0</strong></div>
+          <button class="primario ancho" id="r-cobrar">Registrar venta</button>
+        </div>
+        <div>
+          <div class="panel">
+            <h2>Registrar producto rápido</h2>
+            <form id="r-form-reg" class="r-reg" autocomplete="off">
+              <input id="r-reg-nombre" placeholder="Nombre. Ej.: Estuche iPhone 15 negro">
+              <input id="r-reg-precio" type="number" min="1" step="any" placeholder="Precio de venta $">
+              <div class="r-reg-acc">
+                <button type="submit" value="registrar" data-ico="plus">Registrar</button>
+                <button type="submit" value="vender" class="primario" data-ico="shopping-cart">Registrar y vender</button>
+              </div>
+            </form>
+            <p class="meta">Solo nombre y precio. El costo y las cantidades se ponen después, al pasarlo al inventario principal.</p>
+          </div>
+          <div class="panel"><h2>Ventas de hoy <span class="sub-h2" id="r-hoy-total"></span></h2><ul class="lista historial" id="r-hoy"></ul></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="r-tab" id="rt-inventario">
+      <div class="r-barra">
+        <input class="buscar" id="r-buscar-inv" placeholder="Buscar en Rápido…">
+        <button class="primario" id="r-nuevo" data-ico="plus">Producto rápido</button>
+      </div>
+      <div class="panel" id="r-inv"></div>
+    </div>
+
+    <div class="r-tab" id="rt-registro">
+      <div class="r-barra">
+        <div class="segmentado" id="r-reg-periodos"><button data-p="dia">Día</button><button data-p="mes" class="activo">Mes</button><button data-p="anio">Año</button></div>
+        <input type="date" id="r-reg-fecha">
+      </div>
+      <h2 class="etiqueta-periodo" id="r-reg-etiqueta"></h2>
+      <div id="r-reg-dias"></div>
+    </div>
+
+    <div class="r-tab" id="rt-metricas">
+      <div class="r-barra">
+        <div class="segmentado" id="r-met-periodos"><button data-p="dia" class="activo">Diario</button><button data-p="mes">Mensual</button><button data-p="trimestre">Trimestral</button><button data-p="anio">Anual</button></div>
+        <input type="date" id="r-met-fecha">
+      </div>
+      <h2 class="etiqueta-periodo" id="r-met-etiqueta"></h2>
+      <div class="tarjetas" id="r-kpis"></div>
+      <div class="grid2">
+        <div class="panel"><h2>Más vendidos</h2>
+          <table><thead><tr><th>Producto</th><th class="n">Unidades</th><th class="n">Total</th></tr></thead><tbody id="r-top"></tbody></table></div>
+        <div class="panel"><h2>Por método de pago</h2>
+          <table><thead><tr><th>Método</th><th class="n">Ventas</th><th class="n">Total</th></tr></thead><tbody id="r-por-metodo"></tbody></table></div>
+      </div>
+      <div class="panel" style="margin-top:16px"><h2>Ventas por día</h2>
+        <table class="tabla-dias"><thead><tr><th>Día</th><th class="n">Ventas</th><th></th><th class="n">Total</th></tr></thead><tbody id="r-por-dia"></tbody></table></div>
+      <p class="meta r-met-pend" id="r-met-pend"></p>
     </div>
   </section>
 
@@ -196,6 +302,30 @@
   <p class="espera" id="qrp-espera">Esperando la foto… esta ventana se cierra sola cuando llegue.</p>
   <div class="acciones"><button class="primario" id="qrp-cerrar">Después</button></div>
 </dialog>
+<!-- Extraer de Rápido → inventario principal -->
+<dialog id="modal-extraer" class="grande">
+  <h2>Extraer productos de Rápido</h2>
+  <div class="ext-rango">¿Deseas añadir los productos registrados en Rápido del <input type="date" id="ext-desde"> al <input type="date" id="ext-hasta">?
+    <label class="chk"><input type="checkbox" id="ext-todos"> Ver también los ya pasados</label></div>
+  <p class="ext-ayuda">Elige los productos y completa el <b>precio del proveedor</b> y la <b>cantidad disponible hoy</b>. Al inventario entra lo que queda
+    más lo que ya se vendió en Rápido, y esas ventas pasan solas a Ventas con su fecha: así el stock queda en lo que escribiste y los reportes muestran la ganancia real.</p>
+  <label class="chk ext-todo"><input type="checkbox" id="ext-marcar"> Marcar todos</label>
+  <div class="ext-lista" id="ext-lista"></div>
+  <p class="error" id="ext-error"></p>
+  <div class="acciones"><button id="ext-cancelar">Cancelar</button><button class="primario" id="ext-ok">Pasar al inventario</button></div>
+</dialog>
+<dialog id="modal-extraer-v" class="grande">
+  <h2>Extraer ventas de Rápido</h2>
+  <div class="ext-rango">¿Deseas pasar las ventas hechas en Rápido del <input type="date" id="extv-desde"> al <input type="date" id="extv-hasta">?
+    <label class="chk"><input type="checkbox" id="extv-todas"> Ver también las ya pasadas</label></div>
+  <p class="ext-ayuda">Quedan en el historial con su <b>fecha y hora original</b>, descuentan stock y cuentan en Reportes. Las que tienen productos que aún no están
+    en el inventario aparecen bloqueadas: extrae primero esos productos.</p>
+  <div class="ext-todo"><label class="chk"><input type="checkbox" id="extv-marcar"> Marcar todas</label><span class="meta" id="extv-cuenta"></span></div>
+  <div class="ext-lista" id="extv-lista"></div>
+  <p class="error" id="extv-error"></p>
+  <div class="acciones"><button id="extv-cancelar">Cancelar</button><button id="extv-ir-prod" data-ico="package" hidden>Extraer productos primero</button>
+    <button class="primario" id="extv-ok">Pasar a Ventas</button></div>
+</dialog>
 <div id="aviso"></div>
 <datalist id="lista-refs"></datalist>
 <datalist id="lista-tipos"></datalist>
@@ -215,5 +345,6 @@
 
 <script src="iconos.js"></script>
 <script src="app.js"></script>
+<script src="rapido.js"></script>
 </body>
 </html>

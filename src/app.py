@@ -70,6 +70,7 @@ DATA_DIR = Path(os.environ.get("INVENTARIO_DATOS") or base_dir() / "datos")
 DB_PATH = DATA_DIR / "inventario.db"
 FOTOS_DIR = DATA_DIR / "fotos"
 CONFIG_PATH = DATA_DIR / "config.json"
+RAPIDO_PATH = DATA_DIR / "rapido.db"   # modo RÁPIDO: base aparte, el inventario principal no la toca
 VAULT_REPORTES = base_dir() / "Boveda" / "Reportes"
 
 
@@ -143,6 +144,45 @@ CREATE TABLE IF NOT EXISTS producto_refs (
 """
 
 
+ESQUEMA_RAPIDO = """
+CREATE TABLE IF NOT EXISTS productos (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre       TEXT NOT NULL,
+    precio       REAL NOT NULL DEFAULT 0,
+    activo       INTEGER NOT NULL DEFAULT 1,
+    creado       TEXT NOT NULL,
+    actualizado  TEXT NOT NULL,
+    principal_id INTEGER,          -- producto del inventario principal al que se extrajo
+    extraido_en  TEXT
+);
+CREATE TABLE IF NOT EXISTS ventas (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    fecha        TEXT NOT NULL,
+    subtotal     REAL NOT NULL,
+    descuento    REAL NOT NULL DEFAULT 0,
+    total        REAL NOT NULL,
+    metodo_pago  TEXT NOT NULL,
+    nota         TEXT DEFAULT '',
+    anulada      INTEGER NOT NULL DEFAULT 0,
+    principal_id INTEGER,          -- venta del inventario principal creada al extraerla
+    extraida_en  TEXT
+);
+CREATE TABLE IF NOT EXISTS venta_items (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    venta_id     INTEGER NOT NULL REFERENCES ventas(id),
+    origen       TEXT NOT NULL,    -- 'rapido' (producto rápido) o 'principal' (del inventario principal)
+    producto_id  INTEGER NOT NULL,
+    nombre       TEXT NOT NULL,
+    cantidad     INTEGER NOT NULL,
+    precio_lista REAL NOT NULL,
+    precio_unit  REAL NOT NULL,
+    subtotal     REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_rventas_fecha ON ventas(fecha);
+CREATE INDEX IF NOT EXISTS ix_ritems_venta ON venta_items(venta_id);
+"""
+
+
 def ahora() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
@@ -160,6 +200,15 @@ def nombre_completo(tipo: str, refs: list) -> str:
 def conectar() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(DB_PATH)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys = ON")
+    con.execute("PRAGMA journal_mode = WAL")
+    return con
+
+
+def conectar_rapido() -> sqlite3.Connection:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(RAPIDO_PATH)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
     con.execute("PRAGMA journal_mode = WAL")
@@ -227,12 +276,17 @@ class Api:
                 con.execute("ALTER TABLE tipos ADD COLUMN icono TEXT DEFAULT ''")
             if "ubicacion" not in cols:
                 con.execute("ALTER TABLE productos ADD COLUMN ubicacion TEXT DEFAULT ''")
+            if "rapido_id" not in vcols:
+                # venta que vino del modo rápido (evita pasarla dos veces)
+                con.execute("ALTER TABLE ventas ADD COLUMN rapido_id INTEGER")
             # migración: productos sin tipo → el tipo es su nombre; productos sin código → código automático
             for p in con.execute("SELECT id, nombre, categoria FROM productos WHERE tipo_id IS NULL").fetchall():
                 con.execute("UPDATE productos SET tipo_id=? WHERE id=?",
                             (self._tipo_id(con, p["nombre"], p["categoria"]), p["id"]))
             for p in con.execute("SELECT id, nombre FROM productos WHERE activo=1 AND (codigo IS NULL OR codigo='')").fetchall():
                 con.execute("UPDATE productos SET codigo=? WHERE id=?", (self._nuevo_codigo(con, p["nombre"]), p["id"]))
+        with conectar_rapido() as rc:
+            rc.executescript(ESQUEMA_RAPIDO)
         FOTOS_DIR.mkdir(parents=True, exist_ok=True)
         self.cambios = 0          # sube cada vez que el celular cambia algo; la UI lo consulta
         self.cambios_ventas = 0   # sube con cada venta nueva o anulada; el celular lo consulta
@@ -539,10 +593,10 @@ class Api:
                         (ahora(), int(pid)))
         return {"ok": True}
 
-    def _entrada(self, con, pid, cantidad, costo, nota):
+    def _entrada(self, con, pid, cantidad, costo, nota, fecha=None):
         precio = con.execute("SELECT precio FROM productos WHERE id=?", (pid,)).fetchone()["precio"]
         con.execute("INSERT INTO entradas (producto_id, cantidad, costo_unit, precio_unit, nota, fecha) VALUES (?,?,?,?,?,?)",
-                    (pid, cantidad, costo, precio, nota, ahora()))
+                    (pid, cantidad, costo, precio, nota, fecha or ahora()))
         con.execute("UPDATE productos SET stock = stock + ?, actualizado=? WHERE id=?",
                     (cantidad, ahora(), pid))
 
@@ -764,6 +818,368 @@ class Api:
                 "inversion": round(inversion, 2), "valor_venta": round(valor, 2),
                 "ganancia_esperada": round(valor - inversion, 2),
                 "margen_pct": round((valor - inversion) / valor * 100, 1) if valor else 0.0}
+
+    # ================================================================ modo RÁPIDO
+    # Base aparte (rapido.db): se registran productos solo con nombre y precio, y se vende sin
+    # cantidades ni ubicación. Puede vender productos del inventario principal (solo los lee).
+    # Luego, desde Inventario/Ventas, se «extrae» lo rápido al inventario principal.
+
+    @staticmethod
+    def _r_vendidos(rc):
+        """Por producto rápido: unidades vendidas (todas) y las que aún no se han pasado al principal."""
+        return {r["producto_id"]: dict(r) for r in rc.execute(
+            """SELECT i.producto_id, SUM(i.cantidad) AS unidades, SUM(i.subtotal) AS ingresos,
+                      SUM(CASE WHEN v.principal_id IS NULL THEN i.cantidad ELSE 0 END) AS pendientes,
+                      COUNT(DISTINCT CASE WHEN v.principal_id IS NULL THEN v.id END) AS ventas_pendientes,
+                      MAX(v.fecha) AS ultima
+               FROM venta_items i JOIN ventas v ON v.id = i.venta_id
+               WHERE i.origen = 'rapido' AND v.anulada = 0 GROUP BY i.producto_id""")}
+
+    def _r_productos(self, rc, con, where="activo = 1", args=()):
+        vend = self._r_vendidos(rc)
+        principal = {p["id"]: p for p in self._productos_con_refs(con, "1=1")}
+        out = []
+        for r in filas(rc.execute(f"SELECT * FROM productos WHERE {where} ORDER BY nombre COLLATE NOCASE", args)):
+            v = vend.get(r["id"], {})
+            pp = principal.get(r["principal_id"]) if r["principal_id"] else None
+            out.append({**r, "origen": "rapido", "vendidos": v.get("unidades") or 0, "ingresos": round(v.get("ingresos") or 0, 2),
+                        "pendientes": v.get("pendientes") or 0, "ventas_pendientes": v.get("ventas_pendientes") or 0,
+                        "ultima_venta": v.get("ultima"), "extraido": bool(r["principal_id"]),
+                        "principal": pp["nombre_completo"] if pp else None, "principal_codigo": pp["codigo"] if pp else None})
+        return out
+
+    def rapido_productos(self, q: str = "", incluir_principal: bool = True):
+        """Productos rápidos y, para vender, los del inventario principal (que no estén ya enlazados)."""
+        tokens = normalizar(q).split()
+        ok = lambda texto: all(t in normalizar(texto) for t in tokens)
+        with conectar_rapido() as rc, conectar() as con:
+            rapidos = [r for r in self._r_productos(rc, con) if ok(r["nombre"])]
+            principal = []
+            if incluir_principal:
+                enlazados = {r[0] for r in rc.execute("SELECT principal_id FROM productos WHERE principal_id IS NOT NULL")}
+                principal = [{"origen": "principal", "id": p["id"], "nombre": p["nombre_completo"], "precio": p["precio"],
+                              "stock": p["stock"], "icono": p["icono"], "codigo": p["codigo"] or ""}
+                             for p in self.listar_productos(q) if p["id"] not in enlazados]
+        return {"rapidos": rapidos, "principal": principal}
+
+    def rapido_guardar_producto(self, p: dict):
+        nombre = " ".join(str(p.get("nombre") or "").split())
+        if not nombre:
+            return {"ok": False, "error": "Escribe el nombre del producto"}
+        try:
+            precio = round(float(p.get("precio") or 0), 2)
+        except (TypeError, ValueError):
+            precio = 0
+        if precio <= 0:
+            return {"ok": False, "error": "Escribe el precio de venta"}
+        rid = int(p.get("id") or 0)
+        with conectar_rapido() as rc:
+            for r in rc.execute("SELECT id, nombre FROM productos WHERE activo = 1 AND id != ?", (rid,)):
+                if normalizar(r["nombre"]) == normalizar(nombre):
+                    return {"ok": False, "error": f"Ya está registrado «{r['nombre']}»"}
+            if rid:
+                rc.execute("UPDATE productos SET nombre=?, precio=?, actualizado=? WHERE id=?", (nombre, precio, ahora(), rid))
+            else:
+                rid = rc.execute("INSERT INTO productos (nombre, precio, creado, actualizado) VALUES (?,?,?,?)",
+                                 (nombre, precio, ahora(), ahora())).lastrowid
+        return {"ok": True, "id": rid}
+
+    def rapido_eliminar_producto(self, rid: int):
+        with conectar_rapido() as rc:
+            rc.execute("UPDATE productos SET activo=0, actualizado=? WHERE id=?", (ahora(), int(rid)))
+        return {"ok": True}
+
+    def rapido_registrar_venta(self, items: list, metodo: str = "", descuento: float = 0, nota: str = ""):
+        """Venta rápida: cada línea trae {origen, id, precio, cantidad=1}. El precio se puede cambiar."""
+        if not items:
+            return {"ok": False, "error": "Agrega al menos un producto"}
+        metodo = " ".join(str(metodo or "").split())
+        if not metodo:
+            return {"ok": False, "error": "Elige el método de pago"}
+        lineas, subtotal = [], 0.0
+        with conectar_rapido() as rc, conectar() as con:
+            for it in items:
+                origen = "principal" if it.get("origen") == "principal" else "rapido"
+                if origen == "rapido":
+                    prod = rc.execute("SELECT id, nombre, precio FROM productos WHERE id=? AND activo=1", (int(it["id"]),)).fetchone()
+                    nombre = prod["nombre"] if prod else ""
+                else:
+                    prods = self._productos_con_refs(con, "p.id = ? AND p.activo = 1", (int(it["id"]),))
+                    prod = prods[0] if prods else None
+                    nombre = prod["nombre_completo"] if prod else ""
+                if not prod:
+                    return {"ok": False, "error": "Hay un producto que ya no existe en la venta"}
+                try:
+                    precio = round(float(it.get("precio", prod["precio"])), 2)
+                    cant = int(it.get("cantidad") or 1)
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": f"Precio inválido en «{nombre}»"}
+                if precio <= 0 or cant <= 0:
+                    return {"ok": False, "error": f"Revisa el precio de «{nombre}»"}
+                lineas.append((origen, prod["id"], nombre, cant, prod["precio"], precio))
+                subtotal += precio * cant
+            try:
+                descuento = round(float(descuento or 0), 2)
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "El descuento no es un número válido"}
+            if descuento < 0 or descuento >= subtotal:
+                return {"ok": False, "error": "El descuento debe ser menor que el total de la venta"}
+            total = round(subtotal - descuento, 2)
+            vid = rc.execute("INSERT INTO ventas (fecha, subtotal, descuento, total, metodo_pago, nota) VALUES (?,?,?,?,?,?)",
+                             (ahora(), round(subtotal, 2), descuento, total, metodo, nota or "")).lastrowid
+            for origen, pid, nombre, cant, lista, precio in lineas:
+                rc.execute("""INSERT INTO venta_items (venta_id, origen, producto_id, nombre, cantidad, precio_lista, precio_unit, subtotal)
+                              VALUES (?,?,?,?,?,?,?,?)""", (vid, origen, pid, nombre, cant, lista, precio, round(precio * cant, 2)))
+        return {"ok": True, "id": vid, "total": total}
+
+    def rapido_anular_venta(self, vid: int):
+        with conectar_rapido() as rc:
+            v = rc.execute("SELECT * FROM ventas WHERE id=?", (int(vid),)).fetchone()
+            if not v or v["anulada"]:
+                return {"ok": False, "error": "La venta no existe o ya está anulada"}
+            if v["principal_id"]:
+                return {"ok": False, "error": f"Ya se pasó al inventario principal (venta #{v['principal_id']}): anúlala en Ventas"}
+            rc.execute("UPDATE ventas SET anulada=1 WHERE id=?", (v["id"],))
+        return {"ok": True}
+
+    @staticmethod
+    def _r_ventas(rc, where="1=1", args=(), limite=500):
+        ventas = filas(rc.execute(f"SELECT * FROM ventas WHERE {where} ORDER BY fecha DESC, id DESC LIMIT ?", (*args, int(limite))))
+        for v in ventas:
+            v["items"] = filas(rc.execute("SELECT * FROM venta_items WHERE venta_id=? ORDER BY id", (v["id"],)))
+            v["extraida"] = bool(v["principal_id"])
+        return ventas
+
+    def rapido_ventas(self, q: str = "", limite: int = 100):
+        tokens = normalizar(q).split()
+        with conectar_rapido() as rc:
+            ventas = self._r_ventas(rc, limite=2000 if tokens else limite)
+        if tokens:
+            ventas = [v for v in ventas if all(t in normalizar(" ".join(
+                [v["fecha"], v["metodo_pago"], v["nota"] or "", f"#{v['id']}", *[i["nombre"] for i in v["items"]]])) for t in tokens)][:int(limite)]
+        return ventas
+
+    def rapido_resumen(self, periodo: str = "dia", ref: str | None = None):
+        desde, hasta, etiqueta, _ = rango_periodo(periodo, ref)
+        with conectar_rapido() as rc:
+            ventas = self._r_ventas(rc, "fecha >= ? AND fecha < ? AND anulada = 0", (desde, hasta), 100000)
+            registrados = rc.execute("SELECT COUNT(*) FROM productos WHERE creado >= ? AND creado < ?", (desde, hasta)).fetchone()[0]
+            prod_pend = rc.execute("SELECT COUNT(*) FROM productos WHERE activo=1 AND principal_id IS NULL").fetchone()[0]
+            vent_pend = rc.execute("SELECT COUNT(*) FROM ventas WHERE anulada=0 AND principal_id IS NULL").fetchone()[0]
+        total = sum(v["total"] for v in ventas)
+        metodos, top, dias = {}, {}, {}
+        for v in ventas:
+            m = metodos.setdefault(v["metodo_pago"], {"metodo": v["metodo_pago"], "total": 0.0, "ventas": 0})
+            m["total"] += v["total"]; m["ventas"] += 1
+            d = dias.setdefault(v["fecha"][:10], {"fecha": v["fecha"][:10], "total": 0.0, "ventas": 0})
+            d["total"] += v["total"]; d["ventas"] += 1
+            for i in v["items"]:
+                t = top.setdefault((i["origen"], i["producto_id"]), {"nombre": i["nombre"], "unidades": 0, "total": 0.0})
+                t["unidades"] += i["cantidad"]; t["total"] += i["subtotal"]
+        r2 = lambda xs: [{**x, "total": round(x["total"], 2)} for x in xs]
+        return {"periodo": periodo, "etiqueta": etiqueta, "desde": desde, "hasta": hasta,
+                "totales": {"ventas": len(ventas), "total": round(total, 2), "unidades": sum(i["cantidad"] for v in ventas for i in v["items"]),
+                            "descuentos": round(sum(v["descuento"] for v in ventas), 2),
+                            "ticket": round(total / len(ventas), 2) if ventas else 0.0, "registrados": registrados},
+                "metodos": r2(sorted(metodos.values(), key=lambda m: -m["total"])),
+                "top": r2(sorted(top.values(), key=lambda t: (-t["unidades"], -t["total"]))[:10]),
+                "dias": r2(sorted(dias.values(), key=lambda d: d["fecha"])),
+                "pendientes": {"productos": prod_pend, "ventas": vent_pend}}
+
+    def rapido_registro(self, periodo: str = "mes", ref: str | None = None):
+        """Bitácora por día: qué se registró y qué se vendió en el modo rápido."""
+        desde, hasta, etiqueta, _ = rango_periodo(periodo, ref)
+        with conectar_rapido() as rc, conectar() as con:
+            prods = self._r_productos(rc, con, "creado >= ? AND creado < ?", (desde, hasta))
+            ventas = self._r_ventas(rc, "fecha >= ? AND fecha < ?", (desde, hasta), 100000)
+        dias = {}
+        dia = lambda f: dias.setdefault(f[:10], {"fecha": f[:10], "productos": [], "ventas": [], "total": 0.0, "n_ventas": 0})
+        for p in prods:
+            dia(p["creado"])["productos"].append(p)
+        for v in ventas:
+            d = dia(v["fecha"]); d["ventas"].append(v)
+            if not v["anulada"]:
+                d["total"] = round(d["total"] + v["total"], 2); d["n_ventas"] += 1
+        return {"etiqueta": etiqueta, "desde": desde, "hasta": hasta, "dias": sorted(dias.values(), key=lambda d: d["fecha"], reverse=True)}
+
+    # ---------- extraer lo rápido al inventario principal
+    @staticmethod
+    def _rango_fechas(desde, hasta):
+        try:
+            d = dt.date.fromisoformat(desde) if desde else dt.date(2000, 1, 1)
+            h = dt.date.fromisoformat(hasta) if hasta else dt.date.today()
+        except ValueError:
+            raise ValueError("Fecha inválida")
+        if h < d:
+            d, h = h, d
+        return d.isoformat(), (h + dt.timedelta(days=1)).isoformat()
+
+    def extraccion_productos(self, desde: str = "", hasta: str = "", incluir_extraidos: bool = False):
+        """Productos rápidos registrados entre dos fechas (inclusive), con lo que ya se vendió de cada uno."""
+        d, h = self._rango_fechas(desde, hasta)
+        with conectar_rapido() as rc, conectar() as con:
+            prods = self._r_productos(rc, con, "activo = 1 AND creado >= ? AND creado < ?" +
+                                      ("" if incluir_extraidos else " AND principal_id IS NULL"), (d, h))
+            principal = self._productos_con_refs(con)
+        por_nombre = {}
+        for p in principal:
+            por_nombre.setdefault(normalizar(p["nombre_completo"]), p["id"])
+        for r in prods:
+            r["sugerido"] = por_nombre.get(normalizar(r["nombre"]))  # mismo nombre que uno del inventario → unirlo
+        return {"productos": prods, "desde": d, "hasta": (dt.date.fromisoformat(h) - dt.timedelta(days=1)).isoformat()}
+
+    def extraer_productos(self, lista: list):
+        """Pasa productos rápidos al inventario principal.
+        Cada elemento: {id, costo (obligatorio), disponible (lo que queda hoy), y
+        principal_id para sumarlo a un producto existente, o tipo/refs/precio para crearlo}.
+        Entran disponible + ya vendidos (fechados el día del registro rápido) y luego se pasan
+        sus ventas, así el stock queda en lo disponible y los reportes cuadran."""
+        if not lista:
+            return {"ok": False, "error": "Elige al menos un producto"}
+        with conectar_rapido() as rc:
+            rps = {r["id"]: dict(r) for r in rc.execute("SELECT * FROM productos WHERE activo = 1")}
+            vend = self._r_vendidos(rc)
+        plan, claves = [], set()
+        with conectar() as con:
+            for it in lista:
+                rp = rps.get(int(it.get("id") or 0))
+                if not rp:
+                    return {"ok": False, "error": "Uno de los productos ya no está en el inventario rápido"}
+                nom = rp["nombre"]
+                if rp["principal_id"]:
+                    return {"ok": False, "error": f"«{nom}» ya se extrajo al inventario"}
+                try:
+                    costo = round(float(it.get("costo") or 0), 2)
+                except (TypeError, ValueError):
+                    costo = 0
+                if costo <= 0:
+                    return {"ok": False, "error": f"Escribe el precio del proveedor de «{nom}»"}
+                try:
+                    disponible = int(str(it.get("disponible", "")).strip())
+                except ValueError:
+                    return {"ok": False, "error": f"Escribe cuántas unidades quedan de «{nom}» (0 si se agotó)"}
+                if disponible < 0:
+                    return {"ok": False, "error": f"Las unidades de «{nom}» no pueden ser negativas"}
+                vendidos = (vend.get(rp["id"]) or {}).get("pendientes") or 0
+                if disponible + vendidos <= 0:
+                    return {"ok": False, "error": f"«{nom}» no tiene ventas: escribe cuántas unidades hay"}
+                destino = int(it.get("principal_id") or 0)
+                if destino:
+                    if not con.execute("SELECT 1 FROM productos WHERE id=? AND activo=1", (destino,)).fetchone():
+                        return {"ok": False, "error": f"El producto elegido para «{nom}» ya no existe"}
+                    tipo, refs, precio = None, None, None
+                else:
+                    tipo = " ".join(str(it.get("tipo") or nom).split())
+                    refs = [r for r in (it.get("refs") or []) if str(r).strip()]
+                    try:
+                        precio = round(float(it.get("precio") or rp["precio"]), 2)
+                    except (TypeError, ValueError):
+                        precio = rp["precio"]
+                    clave = (normalizar(tipo), tuple(sorted(normalizar(r) for r in refs)))
+                    fila = self._por_nombre(con, "tipos", tipo)
+                    dup = fila and self._duplicado(con, fila["id"], refs)
+                    if dup:
+                        return {"ok": False, "error": f"«{dup['nombre_completo']}» ya existe en el inventario: elige «Sumar a» ese producto para «{nom}»"}
+                    if clave in claves:
+                        return {"ok": False, "error": f"Dos productos quedarían iguales («{tipo}»): cambia las referencias o súmalos al mismo"}
+                    claves.add(clave)
+                plan.append((rp, costo, disponible, vendidos, destino, tipo, refs, precio))
+        enlazados, creados, sumados = {}, 0, 0
+        for rp, costo, disponible, vendidos, destino, tipo, refs, precio in plan:
+            if destino:
+                pid = destino
+                sumados += 1
+            else:
+                r = self.guardar_producto({"tipo": tipo, "refs": refs, "costo": costo, "precio": precio, "stock_min": 0})
+                if not r["ok"]:
+                    return {"ok": False, "error": f"«{rp['nombre']}»: {r['error']}", "parcial": True}
+                pid = r["id"]
+                creados += 1
+            nota = "Desde Rápido" + (f" · {vendidos} ya vendido{'s' if vendidos != 1 else ''} allí" if vendidos else "")
+            with conectar() as con:
+                self._entrada(con, pid, disponible + vendidos, costo, nota, fecha=rp["creado"])
+                con.execute("UPDATE productos SET costo=? WHERE id=?", (costo, pid))
+            with conectar_rapido() as rc:
+                rc.execute("UPDATE productos SET principal_id=?, extraido_en=? WHERE id=?", (pid, ahora(), rp["id"]))
+            enlazados[rp["id"]] = pid
+        # sus ventas pasan solas (las que ya tienen todos sus productos en el inventario principal)
+        with conectar_rapido() as rc:
+            ids = [r[0] for r in rc.execute(
+                f"""SELECT DISTINCT v.id FROM ventas v JOIN venta_items i ON i.venta_id = v.id
+                    WHERE v.anulada = 0 AND v.principal_id IS NULL AND i.origen = 'rapido'
+                      AND i.producto_id IN ({",".join("?" * len(enlazados))}) ORDER BY v.fecha, v.id""", list(enlazados))]
+        res = self.extraer_ventas(ids, solo_listas=True) if ids else {"importadas": 0, "omitidas": []}
+        return {"ok": True, "creados": creados, "sumados": sumados, "ventas": res["importadas"],
+                "ventas_pendientes": len(res["omitidas"]), "ids": list(enlazados.values())}
+
+    def _revisar_venta_rapida(self, rc, con, v):
+        """¿Se puede pasar esta venta rápida al principal? → (lineas, motivo)."""
+        enlace = {r["id"]: r["principal_id"] for r in rc.execute("SELECT id, principal_id FROM productos")}
+        lineas, necesita = [], {}
+        for i in v["items"]:
+            pid = i["producto_id"] if i["origen"] == "principal" else enlace.get(i["producto_id"])
+            if not pid:
+                return None, f"Falta extraer «{i['nombre']}» al inventario"
+            prods = self._productos_con_refs(con, "p.id = ? AND p.activo = 1", (pid,))
+            if not prods:
+                return None, f"«{i['nombre']}» ya no está en el inventario"
+            necesita[pid] = necesita.get(pid, 0) + i["cantidad"]
+            if prods[0]["stock"] < necesita[pid]:
+                return None, f"Stock insuficiente de «{prods[0]['nombre_completo']}» (quedan {prods[0]['stock']})"
+            lineas.append((i, prods[0]))
+        return lineas, None
+
+    def extraccion_ventas(self, desde: str = "", hasta: str = "", incluir_extraidas: bool = False):
+        d, h = self._rango_fechas(desde, hasta)
+        with conectar_rapido() as rc, conectar() as con:
+            ventas = self._r_ventas(rc, "anulada = 0 AND fecha >= ? AND fecha < ?" +
+                                    ("" if incluir_extraidas else " AND principal_id IS NULL"), (d, h), 100000)
+            for v in ventas:
+                if not v["extraida"]:
+                    lineas, motivo = self._revisar_venta_rapida(rc, con, v)
+                    v["lista"], v["motivo"] = lineas is not None, motivo
+        return {"ventas": ventas, "desde": d, "hasta": (dt.date.fromisoformat(h) - dt.timedelta(days=1)).isoformat()}
+
+    def extraer_ventas(self, ids: list, solo_listas: bool = False):
+        """Pasa ventas rápidas al principal con su fecha original; descuentan stock y quedan en reportes."""
+        if not ids:
+            return {"ok": False, "error": "Elige al menos una venta"}
+        importadas, omitidas = 0, []
+        with conectar_rapido() as rc:
+            ventas = self._r_ventas(rc, f"id IN ({','.join('?' * len(ids))}) AND anulada = 0 AND principal_id IS NULL",
+                                    [int(x) for x in ids], 100000)
+        ventas.sort(key=lambda v: (v["fecha"], v["id"]))
+        for v in ventas:
+            with conectar_rapido() as rc, conectar() as con:
+                ya = con.execute("SELECT id FROM ventas WHERE rapido_id=?", (v["id"],)).fetchone()
+                if ya:  # ya estaba (p. ej. se cortó a mitad): solo marcarla
+                    rc.execute("UPDATE ventas SET principal_id=?, extraida_en=? WHERE id=?", (ya["id"], ahora(), v["id"]))
+                    continue
+                lineas, motivo = self._revisar_venta_rapida(rc, con, v)
+                if lineas is None:
+                    omitidas.append({"id": v["id"], "motivo": motivo})
+                    continue
+                costo = sum(p["costo"] * i["cantidad"] for i, p in lineas)
+                nota = f"Desde Rápido #{v['id']}" + (f" · {v['nota']}" if v["nota"] else "")
+                nid = con.execute("""INSERT INTO ventas (fecha, total, costo, nota, metodo_pago, descuento, rapido_id)
+                                     VALUES (?,?,?,?,?,?,?)""",
+                                  (v["fecha"], v["total"], round(costo, 2), nota, v["metodo_pago"], v["descuento"], v["id"])).lastrowid
+                for i, p in lineas:
+                    con.execute("""INSERT INTO venta_items (venta_id, producto_id, nombre, cantidad, precio_unit, costo_unit, subtotal)
+                                   VALUES (?,?,?,?,?,?,?)""", (nid, p["id"], p["nombre_completo"], i["cantidad"], i["precio_unit"], p["costo"], i["subtotal"]))
+                    con.execute("UPDATE productos SET stock = stock - ?, actualizado=? WHERE id=?", (i["cantidad"], ahora(), p["id"]))
+                con.commit()
+                rc.execute("UPDATE ventas SET principal_id=?, extraida_en=? WHERE id=?", (nid, ahora(), v["id"]))
+                importadas += 1
+        if importadas:
+            self.cambios_ventas += 1
+        return {"ok": True, "importadas": importadas, "omitidas": omitidas}
+
+    def pendientes_rapido(self):
+        """Para las insignias de los botones «Extraer» del inventario y ventas."""
+        with conectar_rapido() as rc:
+            return {"productos": rc.execute("SELECT COUNT(*) FROM productos WHERE activo=1 AND principal_id IS NULL").fetchone()[0],
+                    "ventas": rc.execute("SELECT COUNT(*) FROM ventas WHERE anulada=0 AND principal_id IS NULL").fetchone()[0]}
 
     def tablero(self):
         hoy = dt.date.today().isoformat()

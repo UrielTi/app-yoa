@@ -29,7 +29,8 @@ class Base(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(prefix="inventario-prueba-", ignore_cleanup_errors=True)
         d = Path(self._tmp.name)
         self._parches = [mock.patch.multiple(app, DATA_DIR=d, DB_PATH=d / "inventario.db",
-                                             FOTOS_DIR=d / "fotos", CONFIG_PATH=d / "config.json")]
+                                             FOTOS_DIR=d / "fotos", CONFIG_PATH=d / "config.json",
+                                             RAPIDO_PATH=d / "rapido.db")]
         for p in self._parches:
             p.start()
         self.api = app.Api()
@@ -265,6 +266,158 @@ class TestRegistros(Base):
             con.execute("UPDATE entradas SET precio_unit=NULL")
         f = self.api.historial_registros("dia", "2026-12-09")["dias"][0]["registros"][0]
         self.assertEqual((f["producto_id"], f["precio_unit"], f["margen_pct"]), (pid, 4000, 75.0))
+
+
+# ------------------------------------------------------------------ modo rápido
+class TestRapido(Base):
+    def rapido(self, nombre="Estuche iPhone 15", precio=45000):
+        r = self.api.rapido_guardar_producto({"nombre": nombre, "precio": precio})
+        self.assertTrue(r["ok"], r)
+        return r["id"]
+
+    def vender(self, *lineas, metodo="Nequi", descuento=0):
+        r = self.api.rapido_registrar_venta([dict(zip(("origen", "id", "precio", "cantidad"), l)) for l in lineas],
+                                            metodo, descuento)
+        self.assertTrue(r["ok"], r)
+        return r["id"]
+
+    def principal(self):
+        with app.conectar() as con:
+            return {"ventas": con.execute("SELECT COUNT(*) FROM ventas").fetchone()[0],
+                    "productos": con.execute("SELECT COUNT(*) FROM productos").fetchone()[0],
+                    "entradas": con.execute("SELECT COUNT(*) FROM entradas").fetchone()[0]}
+
+    def test_solo_nombre_y_precio_y_sin_repetidos(self):
+        self.assertFalse(self.api.rapido_guardar_producto({"nombre": "  ", "precio": 1000})["ok"])
+        self.assertIn("precio", self.api.rapido_guardar_producto({"nombre": "Cable", "precio": ""})["error"])
+        self.rapido("Cable USB-C", 12000)
+        self.assertIn("Ya está", self.api.rapido_guardar_producto({"nombre": "cable  usb-c", "precio": 9000})["error"])
+
+    def test_el_modo_rapido_no_toca_el_inventario_principal(self):
+        pid = self.producto(stock=5)
+        antes = self.principal()
+        rid = self.rapido()
+        self.vender(("rapido", rid, 40000, 1), ("principal", pid, 15000, 2))
+        self.assertEqual(self.principal(), antes, "vender en Rápido no crea ventas ni entradas en el principal")
+        self.assertEqual(self.prod(pid)["stock"], 5, "ni descuenta su stock")
+        disp = self.api.rapido_productos("")
+        self.assertEqual([r["id"] for r in disp["rapidos"]], [rid])
+        self.assertIn(pid, [p["id"] for p in disp["principal"]], "pero sí puede vender lo del inventario principal")
+
+    def test_venta_con_precio_cambiado_y_descuento(self):
+        rid = self.rapido(precio=45000)
+        self.assertIn("método", self.api.rapido_registrar_venta([{"origen": "rapido", "id": rid}], "")["error"])
+        self.assertFalse(self.api.rapido_registrar_venta([{"origen": "rapido", "id": rid}], "Nequi", 45000)["ok"])
+        vid = self.vender(("rapido", rid, 40000, 1), descuento=5000)
+        v = self.api.rapido_ventas()[0]
+        self.assertEqual((v["id"], v["subtotal"], v["descuento"], v["total"]), (vid, 40000, 5000, 35000))
+        self.assertEqual((v["items"][0]["precio_lista"], v["items"][0]["precio_unit"]), (45000, 40000))
+
+    def test_extraer_producto_trae_sus_ventas_y_cuadra_el_stock(self):
+        with self.en_fecha("2026-12-01T10:00:00"):
+            rid = self.rapido(precio=45000)
+        with self.en_fecha("2026-12-02T15:30:00"):
+            self.vender(("rapido", rid, 45000, 1), metodo="Efectivo")
+        with self.en_fecha("2026-12-03T11:00:00"):
+            self.vender(("rapido", rid, 42000, 1), descuento=2000)
+        lista = self.api.extraccion_productos("2026-12-01", "2026-12-01")["productos"]
+        self.assertEqual([(p["id"], p["pendientes"]) for p in lista], [(rid, 2)], "muestra lo ya vendido")
+        self.assertEqual(self.api.extraccion_productos("2026-12-02", "2026-12-31")["productos"], [], "filtra por día de registro")
+
+        self.assertIn("proveedor", self.api.extraer_productos([{"id": rid, "costo": "", "disponible": 3}])["error"])
+        self.assertEqual(self.principal()["productos"], 0, "si falta el costo no se pasa nada")
+
+        r = self.api.extraer_productos([{"id": rid, "tipo": "Estuche", "refs": ["iPhone 15"], "costo": 18000, "disponible": 3}])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((r["creados"], r["ventas"]), (1, 2))
+        pid = r["ids"][0]
+        p = self.prod(pid)
+        self.assertEqual((p["nombre_completo"], p["costo"], p["precio"], p["stock"]), ("Estuche · iPhone 15", 18000, 45000, 3))
+        with app.conectar() as con:
+            e = dict(con.execute("SELECT * FROM entradas WHERE producto_id=?", (pid,)).fetchone())
+            ventas = [dict(v) for v in con.execute("SELECT fecha, total, costo, descuento, metodo_pago, rapido_id FROM ventas ORDER BY fecha")]
+        self.assertEqual((e["cantidad"], e["fecha"]), (5, "2026-12-01T10:00:00"), "entra lo vendido + lo disponible, el día que se registró")
+        self.assertEqual([(v["fecha"][:10], v["total"], v["costo"], v["metodo_pago"]) for v in ventas],
+                         [("2026-12-02", 45000, 18000, "Efectivo"), ("2026-12-03", 40000, 18000, "Nequi")])
+        mes = self.api.resumen("mes", "2026-12-10")["totales"]
+        self.assertEqual((mes["ventas"], mes["total"], mes["ganancia"]), (2, 85000, 49000))
+        self.assertEqual(self.api.historial_registros("dia", "2026-12-01")["totales"]["inversion"], 90000)
+
+        # no se puede pasar dos veces, ni anular en Rápido lo que ya está en el principal
+        self.assertIn("ya se extrajo", self.api.extraer_productos([{"id": rid, "costo": 1, "disponible": 1}])["error"])
+        rv = self.api.rapido_ventas()[0]
+        self.assertTrue(rv["extraida"])
+        self.assertIn("principal", self.api.rapido_anular_venta(rv["id"])["error"])
+        self.assertEqual(self.api.pendientes_rapido(), {"productos": 0, "ventas": 0})
+
+    def test_sumar_a_un_producto_existente(self):
+        pid = self.producto(stock=4)
+        rid = self.rapido("Vidrio A12", 15000)
+        self.vender(("rapido", rid, 15000, 1))
+        sug = self.api.extraccion_productos()["productos"][0]
+        r = self.api.extraer_productos([{"id": rid, "principal_id": pid, "costo": 3500, "disponible": 2}])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((r["creados"], r["sumados"], r["ventas"]), (0, 1, 1))
+        self.assertEqual((self.prod(pid)["stock"], self.prod(pid)["costo"]), (4 + 3 - 1, 3500))
+        self.assertNotIn(pid, [p["id"] for p in self.api.rapido_productos()["principal"]], "ya no sale repetido para vender")
+        self.assertIsNone(sug["sugerido"])
+
+    def test_no_crea_un_producto_repetido(self):
+        pid = self.producto(tipo="Cargador", refs=())
+        rid = self.rapido("Cargador", 20000)
+        self.assertEqual(self.api.extraccion_productos()["productos"][0]["sugerido"], pid, "sugiere unirlo al que ya existe")
+        r = self.api.extraer_productos([{"id": rid, "costo": 8000, "disponible": 1}])
+        self.assertIn("Sumar a", r["error"])
+        self.assertEqual(self.principal()["productos"], 1)
+
+    def test_venta_con_dos_productos_espera_a_que_ambos_esten(self):
+        a, b = self.rapido("Estuche", 30000), self.rapido("Vidrio", 15000)
+        self.vender(("rapido", a, 30000, 1), ("rapido", b, 15000, 1))
+        r = self.api.extraer_productos([{"id": a, "costo": 10000, "disponible": 0}])
+        self.assertEqual((r["ventas"], r["ventas_pendientes"]), (0, 1))
+        v = self.api.extraccion_ventas()["ventas"][0]
+        self.assertFalse(v["lista"])
+        self.assertIn("Vidrio", v["motivo"])
+        r = self.api.extraer_productos([{"id": b, "costo": 3000, "disponible": 4}])
+        self.assertEqual(r["ventas"], 1)
+        with app.conectar() as con:
+            self.assertEqual(con.execute("SELECT total, costo FROM ventas").fetchone()[:], (45000, 13000))
+
+    def test_extraer_ventas_de_productos_del_inventario_principal(self):
+        pid = self.producto(stock=3)
+        with self.en_fecha("2026-12-05T09:00:00"):
+            v1 = self.vender(("principal", pid, 14000, 2))
+        with self.en_fecha("2026-12-06T09:00:00"):
+            v2 = self.vender(("principal", pid, 15000, 2))
+        self.assertEqual(self.api.pendientes_rapido()["ventas"], 2)
+        rev = {v["id"]: v for v in self.api.extraccion_ventas("2026-12-01", "2026-12-31")["ventas"]}
+        self.assertTrue(rev[v1]["lista"] and rev[v2]["lista"])
+        r = self.api.extraer_ventas([v2, v1])
+        self.assertEqual(r["importadas"], 1, "la más antigua primero; la segunda ya no tiene stock")
+        self.assertEqual(r["omitidas"][0]["id"], v2)
+        self.assertIn("Stock insuficiente", r["omitidas"][0]["motivo"])
+        self.assertEqual(self.prod(pid)["stock"], 1)
+        self.assertEqual(len(self.api.extraccion_ventas()["ventas"]), 1, "la omitida sigue pendiente")
+
+    def test_metricas_y_registro_por_dia(self):
+        with self.en_fecha("2026-12-10T09:00:00"):
+            a = self.rapido("Estuche", 30000)
+            self.vender(("rapido", a, 30000, 2), metodo="Efectivo")
+        with self.en_fecha("2026-12-10T18:00:00"):
+            vid = self.vender(("rapido", a, 25000, 1))
+            self.api.rapido_anular_venta(self.vender(("rapido", a, 30000, 1)))
+        with self.en_fecha("2026-12-11T10:00:00"):
+            self.rapido("Cable", 10000)
+        m = self.api.rapido_resumen("mes", "2026-12-15")
+        self.assertEqual((m["totales"]["ventas"], m["totales"]["total"], m["totales"]["unidades"], m["totales"]["registrados"]),
+                         (2, 85000, 3, 2), "las anuladas no cuentan")
+        self.assertEqual([(x["metodo"], x["total"]) for x in m["metodos"]], [("Efectivo", 60000), ("Nequi", 25000)])
+        self.assertEqual(m["top"][0]["nombre"], "Estuche")
+        dias = self.api.rapido_registro("mes", "2026-12-15")["dias"]
+        self.assertEqual([d["fecha"] for d in dias], ["2026-12-11", "2026-12-10"])
+        self.assertEqual((len(dias[1]["ventas"]), dias[1]["n_ventas"], dias[1]["total"]), (3, 2, 85000))
+        self.assertEqual([p["nombre"] for p in dias[0]["productos"]], ["Cable"])
+        self.assertIn(vid, [v["id"] for v in self.api.rapido_ventas("nequi")])
 
 
 # ------------------------------------------------------------------ actualizador
