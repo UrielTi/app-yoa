@@ -11,6 +11,7 @@ const R = {
   literal: false, // «Dejar como lo escribí»: no aplicar el corrector
   pasado: null,   // «2026-12-22»: registrando ventas de un día pasado (en Registro rápido)
   modo: "hoy", carritos: { hoy: [], pasado: [] }, // cada modo con su propio carrito
+  nuevas: new Set(), // ventas registradas en esta sesión («r12» rápida, «p40» de Ventas): se resaltan
 };
 const pl = (n, uno, varios = uno + "s") => `${n} ${n === 1 ? uno : varios}`;
 const hora = (iso) => iso.slice(11, 16);
@@ -101,11 +102,30 @@ async function rInicio() {
   await rBuscar();
   rPintarCarrito();
   const dia = (await api.rapido_registro("dia", rDia() || hoyISO())).dias[0];
-  const ventas = dia ? dia.ventas : [];
+  // las de Rápido y las que se fueron directo a Ventas (todo su carrito ya estaba en el inventario)
+  const ventas = dia ? [...dia.ventas.map((v) => ({ ...v, _o: "r" })), ...dia.principales.map((v) => ({ ...v, _o: "p" }))] : [];
+  // en un día pasado la hora es la de ahora, no la de la venta: lo último registrado va primero
+  const nueva = (v) => R.nuevas.has(`${v._o}${v.id}`);
+  ventas.sort((a, b) => (nueva(b) - nueva(a)) || (rDia() ? 0 : b.fecha.localeCompare(a.fecha)) || (b.id - a.id));
   $("#r-hoy-tit").textContent = rDia() ? `Ventas del ${fechaDia(rDia())}` : "Ventas de hoy";
   $("#r-hoy-total").textContent = dia && dia.n_ventas ? `· ${pl(dia.n_ventas, "venta")} · ${dinero(dia.total)}` : "";
-  $("#r-hoy").innerHTML = ventas.length ? ventas.map((v) => rVentaHTML(v)).join("")
+  $("#r-hoy").innerHTML = ventas.length ? ventas.map((v) => {
+      const html = v._o === "r" ? rVentaHTML(v) : rVentaPrincipalHTML(v);
+      return nueva(v) ? html.replace("<li class=\"", `<li class="nueva `) : html;
+    }).join("")
     : `<li class="meta">${rDia() ? "Aún no hay ventas registradas ese día." : "Aún no hay ventas hoy en Rápido."}</li>`;
+}
+
+// Venta que quedó en Ventas (inventario principal): se muestra en el día para que se vea todo junto
+function rVentaPrincipalHTML(v) {
+  return `<li class="${v.anulada ? "anulada" : ""}">
+    <div class="fila"><span class="meta">Ventas #${v.id}${rDia() ? "" : ` · ${hora(v.fecha)}`}</span><strong>${dinero(v.total)}</strong></div>
+    <div>${v.items.map((i) => `${i.cantidad}× ${esc(i.nombre)}`).join(" · ")}</div>
+    ${v.descuento > 0 ? `<div class="meta">Descuento −${dinero(v.descuento)}</div>` : ""}
+    <div class="fila"><span class="chip-metodo">${esc(v.metodo_pago || "Efectivo")}</span>
+      ${v.anulada ? '<span class="chip">anulada</span>' : '<span class="chip ok">En Ventas (inventario)</span>'}</div>
+    ${v.nota ? `<div class="meta">${esc(v.nota)}</div>` : ""}
+  </li>`;
 }
 
 async function rBuscar() {
@@ -144,7 +164,9 @@ function rAgregar(p) {
   const ya = R.carrito.find((x) => x.origen === p.origen && x.id === p.id);
   if (!confirmaStock(ya || p, (ya?.cantidad || 0) + 1)) return;
   if (ya) ya.cantidad++;
-  else R.carrito.push({ origen: p.origen, id: p.id, nombre: p.nombre, lista: p.precio, precio: p.precio, cantidad: 1, stock: p.stock });
+  else R.carrito.push({ origen: p.origen, id: p.id, nombre: p.nombre, lista: p.precio, precio: p.precio, cantidad: 1, stock: p.stock,
+    principal_id: p.origen === "principal" ? p.id : p.principal_id || null,
+    principal_stock: p.origen === "principal" ? p.stock : p.principal_stock ?? null });
   $("#r-buscar").value = "";
   R.sel = 0;
   rBuscar();
@@ -167,6 +189,7 @@ function rPintarCarrito() {
   $("#r-carro-n").textContent = n ? pl(n, "producto") : "";
   $(".r-carro").classList.toggle("lleno", n > 0);
   rPintarTotal();
+  rPintarTodoInv();
 }
 
 function rTotales() {
@@ -184,6 +207,22 @@ function rPintarTotal() {
   $("#r-total").classList.toggle("mal", t.descuento > 0 && t.total <= 0);
 }
 
+function rApartar() {
+  if (!R.carrito.length) { $("#r-buscar").focus(); return aviso("Agrega al menos un producto al carrito", true); }
+  if (R.carrito.some((it) => !(it.precio > 0))) return aviso("Revisa los precios: deben ser mayores que 0", true);
+  const { subtotal, descuento } = rTotales();
+  if (descuento >= subtotal) return aviso("El descuento debe ser menor que el total", true);
+  const enInv = rTodoEnInventario();   // todo del inventario: se aparta allí y se reserva el stock
+  abrirApartado({
+    origen: enInv ? "principal" : "rapido", descuento, nota: $("#r-nota").value, fecha: rDia(),
+    items: enInv ? enInv.map(({ id, cantidad, precio }) => ({ id, cantidad, precio }))
+      : R.carrito.map(({ origen, id, cantidad, precio }) => ({ origen, id, cantidad, precio })),
+    lineas: (enInv || R.carrito).map((it) => ({ nombre: it.nombre, cantidad: it.cantidad, precio: it.precio })),
+    destinoTexto: enInv ? "Todo está en el inventario: queda reservado allí" : "",
+    alListo: () => { R.carrito.length = 0; $("#r-nota").value = ""; rDescuento(false); rMetodo(null); },
+  });
+}
+
 function rDescuento(si) {
   $("#r-desc-campo").hidden = !si;
   $("#r-abrir-desc").hidden = si;
@@ -199,6 +238,64 @@ function rMetodo(m) {
   if (m === "otra") $("#r-metodo-otro").focus(); else $("#r-metodo-otro").value = "";
 }
 
+/* ¿Todo lo del carrito ya está en el inventario principal y con stock? Entonces la venta es de Ventas:
+ * Rápido es solo para lo que todavía no está registrado. Devuelve las líneas para Ventas o null. */
+function rTodoEnInventario() {
+  if (!R.carrito.length || R.carrito.some((it) => !it.principal_id)) return null;
+  const lineas = {};
+  for (const it of R.carrito) {
+    const l = (lineas[it.principal_id] ||= { id: it.principal_id, nombre: it.nombre, cantidad: 0, precio: it.precio, stock: it.principal_stock });
+    l.cantidad += it.cantidad;
+    if (it.precio !== l.precio) return null;   // mismo producto a dos precios: que siga en Rápido
+  }
+  const ls = Object.values(lineas);
+  return ls.every((l) => l.stock != null && l.cantidad <= l.stock) ? ls : null;
+}
+
+function rPintarTodoInv() {
+  const ls = rTodoEnInventario(), caja = $("#r-todo-inv");
+  caja.hidden = !ls;
+  if (ls) caja.innerHTML = `${ico("check")} <span>Todo lo del carrito ya está en el inventario principal: ${rDia()
+    ? `esta venta se registra en <b>Ventas</b> con fecha del ${esc(fechaDia(rDia()).toLowerCase())}.`
+    : "esta venta se registra en <b>Ventas</b>."}</span>`;
+  ponerIconos(caja);
+}
+
+async function rCobrarEnVentas(lineas, metodo, descuento) {
+  if (rDia()) {   // día pasado: se registra directo en Ventas con esa fecha
+    if (!confirm(`Todos los productos ya están registrados en el inventario.\n\nEsta venta se registrará en Ventas (inventario principal) con fecha del ${fechaDia(rDia()).toLowerCase()} y se descuenta del stock.`)) return;
+    const r = await api.registrar_venta(lineas.map(({ id, cantidad, precio }) => ({ id, cantidad, precio })), $("#r-nota").value, metodo, descuento, rDia());
+    if (!r.ok) return aviso(r.error, true);
+    R.nuevas.add(`p${r.id}`);
+    R.carrito.length = 0;
+    $("#r-nota").value = "";
+    rDescuento(false);
+    rMetodo(null);
+    aviso(`Venta #${r.id} registrada en Ventas · ${dinero(r.total)} · el ${fechaDia(rDia()).toLowerCase()}`);
+    refrescar();
+    if (metodo !== "Efectivo") pedirComprobante(r.id, r.total, metodo);
+    return;
+  }
+  alert("Todos los productos ya están registrados en el inventario.\n\nEsta venta se registrará en Ventas (inventario principal). Te llevo allá con el carrito listo: revisa y toca «Registrar venta».");
+  const otro = R.metodo === "otra" ? $("#r-metodo-otro").value : "", nota = $("#r-nota").value;
+  for (const l of lineas) {
+    const ya = estado.carrito.find((x) => x.id === l.id);
+    if (ya) ya.cantidad = Math.min(ya.cantidad + l.cantidad, l.stock);
+    else estado.carrito.push({ id: l.id, nombre: l.nombre, cantidad: l.cantidad, precio: l.precio, stock: l.stock });
+  }
+  R.carrito.length = 0;
+  $("#r-nota").value = "";
+  rDescuento(false);
+  rMetodo(null);
+  irA("ventas");
+  elegirMetodo(R.metodo === "otra" || !["Efectivo", "Nequi", "Nu", "Bancolombia"].includes(metodo) ? "otra" : metodo);
+  if (otro || !["Efectivo", "Nequi", "Nu", "Bancolombia"].includes(metodo)) $("#metodo-otro").value = otro || metodo;
+  if (descuento) { mostrarDescuento(true); $("#desc-monto").value = descuento; }
+  if (nota) $("#nota-venta").value = nota;
+  pintarCarrito();
+  $("#cobrar").focus();
+}
+
 async function rCobrar() {
   if (!R.carrito.length) { $("#r-buscar").focus(); return aviso("Agrega al menos un producto", true); }
   if (R.carrito.some((it) => !(it.precio > 0))) return aviso("Revisa los precios: deben ser mayores que 0", true);
@@ -209,6 +306,8 @@ async function rCobrar() {
   }
   const { subtotal, descuento } = rTotales();
   if (descuento >= subtotal) { $("#r-desc-monto").focus(); return aviso("El descuento debe ser menor que el total", true); }
+  const enInv = rTodoEnInventario();
+  if (enInv) return rCobrarEnVentas(enInv, metodo, descuento);
   const r = await api.rapido_registrar_venta(R.carrito.map(({ origen, id, precio, cantidad }) => ({ origen, id, precio, cantidad })),
     metodo, descuento, $("#r-nota").value, rDia());
   if (!r.ok) return aviso(r.error, true);
@@ -216,6 +315,7 @@ async function rCobrar() {
   $("#r-nota").value = "";
   rDescuento(false);
   rMetodo(null);
+  R.nuevas.add(`r${r.id}`);
   aviso(`Venta rápida #${r.id} · ${dinero(r.total)}${rDia() ? ` · guardada el ${fechaDia(rDia()).toLowerCase()}` : ""}`);
   refrescar();
   if (metodo !== "Efectivo") pedirComprobante(r.id, r.total, metodo, "rapido");
@@ -277,7 +377,7 @@ function rPasarAlRegistro() {
 
 function rVentaHTML(v, conFecha = false) {
   return `<li class="${v.anulada ? "anulada" : ""}">
-    <div class="fila"><span class="meta">#${v.id} · ${conFecha ? fechaCorta(v.fecha) : hora(v.fecha)}</span><strong>${dinero(v.total)}</strong></div>
+    <div class="fila"><span class="meta">#${v.id}${conFecha ? ` · ${fechaCorta(v.fecha)}` : rDia() ? "" : ` · ${hora(v.fecha)}`}</span><strong>${dinero(v.total)}</strong></div>
     <div>${v.items.map((i) => `${i.cantidad}× ${esc(i.nombre)}${i.precio_unit !== i.precio_lista
       ? ` <span class="meta">a ${dinero(i.precio_unit)} <s>${dinero(i.precio_lista)}</s></span>` : ""}`).join(" · ")}</div>
     ${v.descuento > 0 ? `<div class="meta">Descuento −${dinero(v.descuento)} (antes ${dinero(v.subtotal)})</div>` : ""}
@@ -288,7 +388,7 @@ function rVentaHTML(v, conFecha = false) {
         : `<button class="link peligro" data-r-anular="${v.id}">Anular</button>`}</div>
     ${v.anulada ? "" : v.comprobante
       ? `<div class="fila"><button class="ver-comp" data-r-comp="${esc(v.comprobante)}" data-vid="${v.id}">${ico("paperclip")} Ver comprobante</button></div>`
-      : v.metodo_pago !== "Efectivo"
+      : !["Efectivo", "Apartado"].includes(v.metodo_pago)
         ? `<div class="fila"><span class="falta-comp">${ico("camera")} Falta comprobante</span>
             <button class="link" data-r-pedir="${v.id}" data-total="${v.total}" data-metodo="${esc(v.metodo_pago)}">Tomar foto</button></div>` : ""}
     ${v.nota ? `<div class="meta">${esc(v.nota)}</div>` : ""}
@@ -346,20 +446,45 @@ async function rRegistro() {
   $$("#r-reg-periodos button").forEach((b) => b.classList.toggle("activo", b.dataset.p === R.regPeriodo));
   const r = await api.rapido_registro(R.regPeriodo, R.regFecha);
   $("#r-reg-etiqueta").textContent = r.etiqueta;
-  $("#r-reg-dias").innerHTML = r.dias.length ? r.dias.map((d) => `
+  R.regDias = r.dias;
+  $("#r-reg-dias").innerHTML = r.dias.length ? r.dias.map((d) => {
+    const pp = d.por_pasar, falta = pp.productos + pp.ventas;
+    return `
     <div class="panel dia-reg">
       <div class="dia-cab"><b>${fechaLarga(d.fecha)}</b>
-        <span class="meta">${pl(d.productos.length, "producto registrado", "productos registrados")} · ${pl(d.n_ventas, "venta")}</span>
-        <span class="dia-tot">Vendido <b>${dinero(d.total)}</b></span></div>
+        <span class="meta">${pl(d.productos.length, "producto registrado", "productos registrados")}</span>
+        ${falta ? `<button class="primario dia-pasar" data-pasar-dia="${d.fecha}" data-ico="arrow-right" title="Pasa lo de este día al inventario principal">
+            Pasar este día al inventario principal <span class="meta-b">${[pp.productos && pl(pp.productos, "producto"), pp.ventas && pl(pp.ventas, "venta")].filter(Boolean).join(" · ")}</span></button>`
+          : (d.productos.length || d.ventas.length) ? '<span class="chip ok dia-ok">Todo pasado al inventario ✓</span>' : ""}</div>
+      <div class="dia-cols">
+        <div><span>Ventas</span><b>${d.n_ventas}</b></div>
+        <div><span>Efectivo</span><b>${dinero(d.efectivo)}</b></div>
+        <div><span>Transferencias</span><b>${dinero(d.transferencias)}</b></div>
+        <div class="tot"><span>Total del día</span><b>${dinero(d.total)}</b></div>
+      </div>
+      ${d.abonos.length ? `<p class="meta dia-abonos">${ico("bookmark")} Incluye ${pl(d.abonos.length, "abono")} de apartados: ${d.abonos.map((b) => `${esc(b.cliente)} ${dinero(b.monto)} (${esc(b.metodo)})`).join(" · ")}</p>` : ""}
       <div class="grid2 r-dia">
         <div><h3>Registrados</h3>${d.productos.length ? `<ul class="lista">${d.productos.map((p) => `<li>
             <span><span class="meta">${hora(p.creado)}</span> ${esc(p.nombre)}${p.activo ? "" : ' <span class="meta">· quitado</span>'}</span>
             <span>${dinero(p.precio)} ${p.extraido ? '<span class="chip ok">en inventario</span>' : '<span class="chip pendiente">por pasar</span>'}</span></li>`).join("")}</ul>`
           : '<p class="meta">Ninguno este día.</p>'}</div>
-        <div><h3>Ventas</h3>${d.ventas.length ? `<ul class="lista historial">${d.ventas.map((v) => rVentaHTML(v)).join("")}</ul>` : '<p class="meta">Ninguna este día.</p>'}</div>
+        <div><h3>Ventas</h3>${d.ventas.length || d.principales.length ? `<ul class="lista historial">${d.ventas.map((v) => rVentaHTML(v)).join("")}${d.principales.map(rVentaPrincipalHTML).join("")}</ul>` : '<p class="meta">Ninguna este día.</p>'}</div>
       </div>
-    </div>`).join("")
+    </div>`; }).join("")
     : `<div class="panel"><p class="vacio">No hubo movimientos en Rápido en este periodo.</p></div>`;
+  ponerIconos($("#r-reg-dias"));
+}
+
+// «Pasar este día al inventario principal»: primero sus productos (costo y cantidades), luego sus ventas
+async function rPasarDia(dia) {
+  const d = (R.regDias || []).find((x) => x.fecha === dia);
+  if (!d) return;
+  if (d.por_pasar.productos) {   // primero los productos (sus ventas pasan solas con ellos)
+    if (d.por_pasar.desde !== d.por_pasar.hasta) aviso("Ese día se vendieron productos registrados otro día: también están marcados para pasarlos");
+    return abrirExtraerProductos(d.por_pasar);
+  }
+  if (d.por_pasar.ventas) return abrirExtraerVentas(dia);
+  aviso("Todo lo de ese día ya está en el inventario principal ✓");
 }
 
 /* ---------------------------------------------------------------- MÉTRICAS RÁPIDAS */
@@ -398,10 +523,13 @@ async function actualizarPendientes() {
 const primeraFecha = (fechas) => (fechas.length ? fechas.reduce((a, b) => (a < b ? a : b)).slice(0, 10) : hoyISO());
 
 // ---------- productos
-async function abrirExtraerProductos() {
+// Sin argumentos: todo lo pendiente. Con `dia` (Registro rápido): las fechas y los productos de ese día.
+async function abrirExtraerProductos(dia = null) {
   const todos = (await api.extraccion_productos("", hoyISO(), false)).productos;
-  $("#ext-desde").value = primeraFecha(todos.map((p) => p.creado));
-  $("#ext-hasta").value = hoyISO();
+  $("#ext-desde").value = dia ? dia.desde : primeraFecha(todos.map((p) => p.creado));
+  $("#ext-hasta").value = dia ? dia.hasta : hoyISO();
+  R.extSolo = dia ? new Set(dia.ids) : null;   // marcados de entrada: solo los de ese día
+  for (const v of Object.entries(R.ext)) v[1].marcado = !R.extSolo || R.extSolo.has(+v[0]);
   $("#ext-todos").checked = false;
   $("#ext-error").textContent = "";
   R.principales = await api.listar_productos("");
@@ -451,7 +579,7 @@ async function pintarExtraerProductos() {
     if (p.extraido) return `<div class="ext-item hecho"><div class="ext-cab"><span class="chk-vacio"></span><b>${esc(p.nombre)}</b>
       <span class="meta">${dinero(p.precio)} · registrado ${fechaCorta(p.creado)}</span>
       <span class="chip ok">Ya en inventario: ${esc(p.principal || "")}</span></div></div>`;
-    const v = R.ext[p.id] ||= { marcado: true, destino: p.sugerido ? String(p.sugerido) : "", tipo: p.tipo || p.nombre, refs: (p.refs || []).join(", "), precio: p.precio, costo: "", disp: "" };
+    const v = R.ext[p.id] ||= { marcado: !R.extSolo || R.extSolo.has(p.id), destino: p.sugerido ? String(p.sugerido) : "", tipo: p.tipo || p.nombre, refs: (p.refs || []).join(", "), precio: p.precio, costo: "", disp: "" };
     return `<div class="ext-item ${v.marcado ? "" : "apagado"}" data-id="${p.id}">
       <label class="ext-cab"><input type="checkbox" class="ext-chk" ${v.marcado ? "checked" : ""}>
         <b>${esc(p.nombre)}</b><span class="meta">${dinero(p.precio)} · registrado ${fechaCorta(p.creado)}${p.activo ? "" : " · quitado de Rápido, pero tiene ventas por pasar"}</span>
@@ -569,10 +697,10 @@ function mostrarRevision(elegidos, lista) {
 }
 
 // ---------- ventas
-async function abrirExtraerVentas() {
+async function abrirExtraerVentas(dia = "") {
   const todas = (await api.extraccion_ventas("", hoyISO(), false)).ventas;
-  $("#extv-desde").value = primeraFecha(todas.map((v) => v.fecha));
-  $("#extv-hasta").value = hoyISO();
+  $("#extv-desde").value = dia || primeraFecha(todas.map((v) => v.fecha));
+  $("#extv-hasta").value = dia || hoyISO();
   $("#extv-todas").checked = false;
   $("#extv-error").textContent = "";
   R.extV = new Set(todas.filter((v) => v.lista).map((v) => v.id));
@@ -687,6 +815,8 @@ function enlazarRapido() {
   $("#r-quitar-desc").onclick = () => rDescuento(false);
   $("#r-desc-monto").addEventListener("input", rPintarTotal);
   $("#r-cobrar").onclick = rCobrar;
+  $("#r-apartar").onclick = rApartar;
+  $("#r-reg-dias").addEventListener("click", (e) => { const b = e.target.closest("[data-pasar-dia]"); if (b) rPasarDia(b.dataset.pasarDia); });
 
   // registrar (con corrector)
   $("#r-form-reg").addEventListener("submit", (e) => { e.preventDefault(); rRegistrar(e.submitter?.value === "vender"); });

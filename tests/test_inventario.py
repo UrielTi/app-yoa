@@ -684,6 +684,111 @@ class TestRapidoSeguro(Base):
         self.assertEqual(estado["pedido"]["clave"], f"rapido-{vid}")
 
 
+class TestApartados(Base):
+    def stock(self, pid):
+        return self.prod(pid)["stock"]
+
+    def test_apartado_en_ventas_reserva_el_stock_y_al_entregarlo_es_venta(self):
+        pid = self.producto(stock=3, precio=40000, costo=10000)
+        api = self.api
+        self.assertIn("cliente", api.crear_apartado("principal", [{"id": pid}], 20000, "Efectivo", "")["error"])
+        self.assertIn("venta", api.crear_apartado("principal", [{"id": pid}], 40000, "Efectivo", "Ana")["error"], "pagar todo no es apartado")
+        self.assertIn("Stock", api.crear_apartado("principal", [{"id": pid, "cantidad": 4}], 1000, "Efectivo", "Ana")["error"])
+        r = api.crear_apartado("principal", [{"id": pid}], 20000, "Efectivo", "Ana", "300 123", "la mitad")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((r["saldo"], self.stock(pid)), (20000, 2), "el producto queda reservado")
+        self.assertEqual(api.resumen("dia")["totales"]["ventas"], 0, "todavía no es venta")
+        self.assertFalse(api.abonar_apartado("principal", r["id"], 25000, "Nequi")["ok"], "no más de lo que falta")
+        self.assertEqual(api.abonar_apartado("principal", r["id"], 5000, "Nequi")["saldo"], 15000)
+        pend = api.listar_apartados()
+        self.assertEqual([(a["cliente"], a["abonado"], a["saldo"]) for a in pend], [("Ana", 25000, 15000)])
+        self.assertFalse(api.entregar_apartado("principal", r["id"])["ok"], "falta elegir cómo pagó el resto")
+        e = api.entregar_apartado("principal", r["id"], "Efectivo")
+        self.assertTrue(e["ok"], e)
+        self.assertEqual(api.listar_apartados(), [])
+        self.assertEqual(self.stock(pid), 2, "no se descuenta dos veces")
+        t = api.resumen("dia")["totales"]
+        self.assertEqual((t["ventas"], t["total"], t["ganancia"]), (1, 40000, 30000))
+        self.assertFalse(api.cancelar_apartado("principal", r["id"])["ok"], "ya se entregó")
+
+    def test_cancelar_devuelve_el_stock(self):
+        pid = self.producto(stock=2)
+        r = self.api.crear_apartado("principal", [{"id": pid, "cantidad": 2}], 5000, "Nequi", "Luis")
+        self.assertEqual(self.stock(pid), 0)
+        self.assertFalse(self.api.eliminar_producto(pid)["ok"], "no se borra con un apartado pendiente")
+        self.assertTrue(self.api.cancelar_apartado("principal", r["id"])["ok"])
+        self.assertEqual((self.stock(pid), self.api.listar_apartados()), (2, []))
+
+    def test_apartado_en_rapido_y_columnas_del_dia(self):
+        api = self.api
+        with self.en_fecha("2026-12-10T10:00:00"):
+            rid = api.rapido_guardar_producto({"nombre": "Audifonos", "precio": 60000})["id"]
+            api.rapido_registrar_venta([{"origen": "rapido", "id": rid, "precio": 60000}], "Efectivo")
+            api.rapido_registrar_venta([{"origen": "rapido", "id": rid, "precio": 50000}], "Nequi")
+            a = api.crear_apartado("rapido", [{"origen": "rapido", "id": rid, "precio": 60000}], 30000, "Nu", "Sofi")
+            self.assertTrue(a["ok"], a)
+        self.assertFalse(api.rapido_eliminar_producto(rid)["ok"], "tiene un apartado pendiente")
+        with self.en_fecha("2026-12-11T09:00:00"):
+            self.assertTrue(api.entregar_apartado("rapido", a["id"], "Efectivo")["ok"])
+        dias = {d["fecha"]: d for d in api.rapido_registro("mes", "2026-12-15")["dias"]}
+        d10, d11 = dias["2026-12-10"], dias["2026-12-11"]
+        self.assertEqual((d10["n_ventas"], d10["efectivo"], d10["transferencias"], d10["total"]), (2, 60000, 80000, 140000),
+                         "el abono de 30.000 por Nu entra como transferencia ese día")
+        self.assertEqual((d11["n_ventas"], d11["efectivo"], d11["transferencias"], d11["total"]), (1, 30000, 0, 30000),
+                         "al entregar: cuenta la venta, pero solo suma la plata del último abono")
+        self.assertEqual(d10["por_pasar"], {"productos": 1, "ventas": 2, "desde": "2026-12-10", "hasta": "2026-12-10", "ids": [rid]})
+        self.assertEqual(d11["por_pasar"], {"productos": 1, "ventas": 1, "desde": "2026-12-10", "hasta": "2026-12-11", "ids": [rid]},
+                         "su venta usa un producto registrado el día 10: hay que pasarlo también")
+
+    def test_ventas_principales_del_dia_en_el_registro_rapido(self):
+        import datetime as dt
+        ayer = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+        pid = self.producto(stock=5, precio=20000)
+        r = self.api.registrar_venta([{"id": pid, "cantidad": 1}], "", "Bancolombia", 0, ayer)
+        self.assertTrue(r["ok"], r)
+        d = self.api.rapido_registro("dia", ayer)["dias"][0]
+        self.assertEqual((len(d["principales"]), d["transferencias"], d["total"]), (1, 20000, 20000))
+        self.assertEqual(self.api.resumen("dia", ayer)["totales"]["total"], 20000, "queda en Ventas el día de ayer")
+
+
+class TestUnificar(Base):
+    def test_vidrio_a15_de_rapido_se_une_al_vidrio_a15_a25_g30(self):
+        api = self.api
+        rid = api.rapido_guardar_producto({"nombre": "vidrio a15", "precio": 15000})["id"]
+        otro = api.rapido_guardar_producto({"nombre": "estuche a15", "precio": 20000})["id"]
+        for _ in range(2):
+            api.rapido_registrar_venta([{"origen": "rapido", "id": rid, "precio": 15000}], "Efectivo")
+        r = api.guardar_producto({"tipo": "Vidrio", "refs": ["A15", "A25", "G30"], "costo": 4000, "precio": 15000, "stock": 6})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual([c["id"] for c in r["unificar"]], [rid], "solo el vidrio, no el estuche")
+        u = api.unificar_rapido(r["id"], [rid], True)
+        self.assertEqual((u["unificados"], u["ventas"]), (1, 2))
+        self.assertEqual(self.prod(r["id"])["stock"], 6, "el stock contado hoy no cambia")
+        self.assertEqual(api.resumen("dia")["totales"]["ventas"], 2, "sus ventas pasan a Ventas")
+        self.assertEqual(api.pendientes_rapido(), {"productos": 1, "ventas": 0}, "queda solo el estuche")
+        self.assertEqual(api.candidatos_unificar(r["id"]), [])
+        self.assertEqual(len(api.listar_productos("vidrio")), 1, "no se creó un vidrio de más")
+        d = api.deshacer_extraccion()
+        self.assertTrue(d["ok"], d)
+        self.assertEqual((self.prod(r["id"])["stock"], api.pendientes_rapido()["ventas"]), (6, 2), "deshacer lo deja como antes")
+
+    def test_agregar_referencia_a_un_producto_viejo_pide_unificar_sin_sumar_stock(self):
+        api = self.api
+        pid = self.producto(tipo="Vidrio", refs=("A15",), stock=5)
+        rid = api.rapido_guardar_producto({"nombre": "vidrio a25", "precio": 15000})["id"]
+        api.rapido_registrar_venta([{"origen": "rapido", "id": rid, "precio": 15000}], "Nequi")
+        r = api.agregar_referencia(pid, "A25")
+        self.assertEqual([c["id"] for c in r["unificar"]], [rid])
+        api.unificar_rapido(pid, [rid], False)
+        self.assertEqual(self.prod(pid)["stock"], 4, "el stock viejo no incluía esa venta: se descuenta")
+
+    def test_otro_tipo_no_se_unifica(self):
+        self.api.rapido_guardar_producto({"nombre": "vidrio a15", "precio": 15000})
+        r = self.api.guardar_producto({"tipo": "Estuche", "refs": ["A15"], "costo": 1, "precio": 2, "stock": 1})
+        self.assertEqual(r["unificar"], [])
+        self.assertFalse(self.api.unificar_rapido(r["id"], [1])["ok"])
+
+
 class TestActualizador(unittest.TestCase):
     def test_comparar_versiones(self):
         self.assertGreater(app._version_tuple("v1.2.1"), app._version_tuple("1.2.0"))

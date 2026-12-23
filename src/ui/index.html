@@ -43,6 +43,7 @@
     <div id="ficha-inicio"></div>
 
     <div class="tarjetas" id="kpis"></div>
+    <div class="panel panel-apartados" id="ini-apartados-panel" hidden><h2 class="con-accion" data-ico="bookmark">Apartados pendientes <span class="sub-h2">· productos guardados que el cliente aún no ha terminado de pagar</span></h2><ul class="lista apartados" id="ini-apartados"></ul></div>
     <div class="grid3">
       <div class="panel"><h2>Por conseguir</h2><ul class="lista" id="recordatorios"></ul></div>
       <div class="panel"><h2>Stock bajo</h2><ul class="lista" id="bajo-stock"></ul></div>
@@ -118,11 +119,15 @@
         <div class="desglose" id="desglose" hidden><span>Subtotal <b id="subtotal-venta"></b></span><span>Descuento <b id="desc-venta"></b></span></div>
         <div class="total-fila"><span>Total</span><strong id="total-venta">$0</strong></div>
         <button class="primario ancho" id="cobrar">Registrar venta</button>
+        <button class="btn-apartado" id="apartar" data-ico="bookmark" title="El cliente abona una parte y el producto queda guardado aquí">Procesar apartado <span>· el cliente abona una parte</span></button>
       </div>
+      <div>
+      <div class="panel panel-apartados" id="v-apartados-panel" hidden><h2 class="con-accion" data-ico="bookmark">Apartados pendientes</h2><ul class="lista apartados" id="v-apartados"></ul></div>
       <div class="panel">
         <h2 class="con-accion">Historial <button class="link" id="actualizar-hist" title="Volver a cargar el historial (comprobantes recién enviados)" data-ico="refresh-cw">Actualizar</button></h2>
         <input class="buscar" id="buscar-hist" placeholder="Buscar por producto, método (nequi), nota, fecha (2026-12) o #id…">
         <ul class="lista historial" id="historial"></ul>
+      </div>
       </div>
     </div>
   </section>
@@ -179,7 +184,9 @@
           </div>
           <div class="desglose" id="r-desglose" hidden><span>Subtotal <b id="r-subtotal"></b></span><span>Descuento <b id="r-desc"></b></span></div>
           <div class="total-fila"><span>Total</span><strong id="r-total">$0</strong></div>
+          <div class="r-todo-inv" id="r-todo-inv" hidden></div>
           <button class="primario ancho" id="r-cobrar">Registrar venta</button>
+          <button class="btn-apartado" id="r-apartar" data-ico="bookmark" title="El cliente abona una parte y el producto queda guardado aquí">Procesar apartado <span>· el cliente abona una parte</span></button>
         </div>
         <div>
           <div class="panel r-registrar" id="r-panel-reg">
@@ -197,6 +204,7 @@
             </form>
             <p class="meta">Solo nombre y precio: escríbelo como salga, se corrige solo y detecta el tipo y las referencias a las que sirve. <b>Añadir al carrito</b> lo registra y lo pone en la venta. El costo y las cantidades se ponen después, al pasarlo al inventario principal.</p>
           </div>
+          <div class="panel panel-apartados" id="r-apartados-panel" hidden><h2 class="con-accion" data-ico="bookmark">Apartados pendientes</h2><ul class="lista apartados" id="r-apartados"></ul></div>
           <div class="panel"><h2><span id="r-hoy-tit">Ventas de hoy</span> <span class="sub-h2" id="r-hoy-total"></span></h2><ul class="lista historial" id="r-hoy"></ul></div>
         </div>
       </div>
@@ -355,6 +363,55 @@
   <div class="acciones"><button id="extv-cancelar">Cancelar</button><button id="extv-ir-prod" data-ico="package" hidden>Extraer productos primero</button>
     <button class="primario" id="extv-ok">Pasar a Ventas</button></div>
 </dialog>
+<!-- Apartado: el cliente abona una parte y el producto queda en la tienda -->
+<dialog id="modal-apartado">
+  <form method="dialog" id="form-apartado" autocomplete="off">
+    <h2 data-ico="bookmark">Procesar apartado</h2>
+    <p class="ap-fecha" id="ap-fecha" hidden></p>
+    <div class="ap-resumen" id="ap-resumen"></div>
+    <div class="campos2">
+      <div class="campo"><label>Cliente *</label><input name="cliente" required placeholder="Nombre"></div>
+      <div class="campo"><label>Teléfono</label><input name="telefono" placeholder="Para avisarle"></div>
+    </div>
+    <div class="campo"><label>¿Cuánto abona hoy? *</label>
+      <div class="ap-abono"><input name="abono" type="number" min="1" step="any" required placeholder="$"><button type="button" id="ap-mitad">La mitad</button></div></div>
+    <div class="campo"><label>¿Cómo pagó el abono? *</label>
+      <div class="metodos" id="ap-metodos">
+        <button type="button" data-m="Efectivo">Efectivo</button><button type="button" data-m="Nequi">Nequi</button>
+        <button type="button" data-m="Nu">Nu</button><button type="button" data-m="Bancolombia">Bancolombia</button><button type="button" data-m="otra">Otra…</button>
+      </div>
+      <input id="ap-metodo-otro" list="lista-metodos" placeholder="¿Cuál?" hidden></div>
+    <div class="campo"><label>Nota</label><input name="nota" placeholder="Opcional: cuándo vuelve, color…"></div>
+    <div class="ap-saldo" id="ap-saldo"></div>
+    <p class="error" id="ap-error"></p>
+    <div class="acciones"><button value="cancelar" formnovalidate>Cancelar</button><button class="primario" value="ok">Guardar apartado</button></div>
+  </form>
+</dialog>
+<!-- Abonar o entregar un apartado -->
+<dialog id="modal-abono">
+  <form method="dialog" id="form-abono" autocomplete="off">
+    <h2 id="ab-titulo"></h2>
+    <p class="meta" id="ab-sub"></p>
+    <div class="campo" id="ab-monto-campo"><label>¿Cuánto abona? *</label><input name="monto" type="number" min="1" step="any" placeholder="$"></div>
+    <div class="campo"><label id="ab-metodo-tit">¿Cómo pagó? *</label>
+      <div class="metodos" id="ab-metodos">
+        <button type="button" data-m="Efectivo">Efectivo</button><button type="button" data-m="Nequi">Nequi</button>
+        <button type="button" data-m="Nu">Nu</button><button type="button" data-m="Bancolombia">Bancolombia</button><button type="button" data-m="otra">Otra…</button>
+      </div>
+      <input id="ab-metodo-otro" list="lista-metodos" placeholder="¿Cuál?" hidden></div>
+    <p class="error" id="ab-error"></p>
+    <div class="acciones"><button value="cancelar" formnovalidate>Cancelar</button><button class="primario" value="ok" id="ab-ok"></button></div>
+  </form>
+</dialog>
+<!-- Unificar: el producto que se acaba de registrar ya se vendía en Rápido -->
+<dialog id="modal-unificar">
+  <h2 data-ico="merge">Este producto ya existe en Rápido</h2>
+  <p id="un-texto"></p>
+  <ul class="lista un-lista" id="un-lista"></ul>
+  <p class="meta" id="un-ayuda"></p>
+  <p class="error" id="un-error"></p>
+  <div class="acciones"><button id="un-no">No es el mismo</button><button class="primario" id="un-si" data-ico="merge">Unificar</button></div>
+</dialog>
 <div id="aviso"></div>
 <datalist id="lista-refs"></datalist>
 <datalist id="lista-tipos"></datalist>
@@ -375,5 +432,6 @@
 <script src="iconos.js"></script>
 <script src="app.js"></script>
 <script src="rapido.js"></script>
+<script src="apartados.js"></script>
 </body>
 </html>

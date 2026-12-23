@@ -217,6 +217,7 @@ async function refrescar() {
   cargarListas();
   actualizarPendientes();
   await tareas[estado.vista]();
+  if (["inicio", "ventas", "rapido"].includes(estado.vista)) pintarApartados();
 }
 
 // ------------------------------------------------------------------ INICIO
@@ -335,7 +336,10 @@ async function pintarFicha() {
       </div>
     </div>`;
   chipEditor($("#ficha-refs"), [...p.refs], {
-    agregar: (r) => api.agregar_referencia(p.id, r).then((x) => { if (x.ok) { aviso(`Referencia «${r}» añadida`); cargarListas(); } return x; }),
+    agregar: (r) => api.agregar_referencia(p.id, r).then((x) => {
+      if (x.ok) { aviso(`Referencia «${r}» añadida`); cargarListas(); revisarUnificar(p.id, p.nombre_completo, x.unificar, false); }
+      return x;
+    }),
     quitar: (r) => api.quitar_referencia(p.id, r),
   });
 }
@@ -461,6 +465,8 @@ function formProducto(p = {}, alGuardar) {
         if (!x.ok) return;
         aviso(nuevo ? "Producto creado" : "Producto actualizado");
         alGuardar?.(x);
+        // ¿ya se vendía en Rápido? exigir unificarlo para no tener dos productos iguales
+        if (x.unificar?.length) setTimeout(() => revisarUnificar(x.id, nombreConRefs(d.tipo, refs), x.unificar, nuevo), 0);
         // después de cerrar el formulario: QR que abre este producto en el celular
         if (accion === "foto") setTimeout(() => pedirFotoProducto(x.id, nombreConRefs(d.tipo, refs)), 0);
       });
@@ -656,7 +662,7 @@ async function pintarVentas() {
       ${v.descuento > 0 ? `<div class="meta">Descuento −${dinero(v.descuento)} (antes ${dinero(v.total + v.descuento)})</div>` : ""}
       <div class="fila"><span class="chip-metodo">${esc(v.metodo_pago || "Efectivo")}</span>
         ${v.comprobante ? `<button class="ver-comp" data-comp="${esc(v.comprobante)}" data-vid="${v.id}">${ico("paperclip")} Ver comprobante</button>`
-          : (!v.anulada && (v.metodo_pago || "Efectivo") !== "Efectivo") ? `<span class="falta-comp" title="Tómale foto desde el celular: pestaña Ventas">${ico("camera")} Falta comprobante</span>` : ""}</div>
+          : (!v.anulada && !["Efectivo", "Apartado"].includes(v.metodo_pago || "Efectivo")) ? `<span class="falta-comp" title="Tómale foto desde el celular: pestaña Ventas">${ico("camera")} Falta comprobante</span>` : ""}</div>
       ${v.nota ? `<div class="meta">${esc(v.nota)}</div>` : ""}
     </li>`).join("") : `<li class="meta">${estado.qHist ? "Sin resultados" : "Aún no hay ventas"}</li>`;
 }
@@ -1042,6 +1048,7 @@ window.addEventListener("pywebviewready", async () => {
   enlazar();
   enlazarExtras();
   enlazarRapido();
+  enlazarApartados();
   api.version().then((v) => ($("#version").textContent = "v" + v));
   estado.movil = await api.info_movil();
   await cargarListas();

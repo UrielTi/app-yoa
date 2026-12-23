@@ -10,6 +10,7 @@
   --peligro: #c8372d;
   --ok: #008a17;
   --aviso: #b26a00;
+  --apartado: #7046c9;
   --hover: #f0f0ec;
   --radio: 10px;
 }
@@ -24,6 +25,7 @@
   --peligro: #ef6a5f;
   --ok: #0aac23;
   --aviso: #e9a23b;
+  --apartado: #a98bf5;
   --hover: #222222;
 }
 * { box-sizing: border-box; }
@@ -600,3 +602,68 @@ header button { white-space: nowrap; }
 .r-pas-banner input[type=date] { width: auto; padding: 7px 10px; border: 0; background: #fff; color: #191919; color-scheme: light; font-weight: 600; }
 .r-pas-banner button { background: rgba(255,255,255,.95); color: #6b3f00; border: 0; font-weight: 700; padding: 9px 16px; }
 .r-pas-zona .r-carro.lleno { border-color: var(--aviso); }
+
+/* ================================================================ APARTADOS */
+.btn-apartado { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 8px;
+  padding: 10px; border: 1px dashed color-mix(in srgb, var(--apartado) 60%, transparent); background: transparent;
+  color: var(--apartado); font-weight: 600; border-radius: var(--radio); }
+.btn-apartado span { font-weight: 400; color: var(--texto-2); }
+.btn-apartado:hover { background: color-mix(in srgb, var(--apartado) 10%, transparent); }
+.panel-apartados { border-color: color-mix(in srgb, var(--apartado) 45%, var(--borde)); margin-bottom: 14px; }
+.panel-apartados h2 { color: var(--apartado); display: flex; align-items: center; justify-content: flex-start; gap: 6px; }
+.panel-apartados h2 .sub-h2 { color: var(--texto-2); font-weight: 400; }
+.lista.apartados { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+.lista.apartados li.apartado { display: block; padding: 12px 14px; border: 1px solid var(--borde); border-radius: var(--radio); }
+.lista.apartados li.apartado.viejo { border-color: color-mix(in srgb, var(--aviso) 60%, var(--borde)); }
+.apartado .ap-cab { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; }
+.apartado .ap-items { margin: 4px 0 8px; }
+.ap-barra { height: 6px; border-radius: 99px; background: var(--hover); overflow: hidden; }
+.ap-barra span { display: block; height: 100%; background: var(--apartado); }
+.ap-pie { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 13px; color: var(--texto-2); }
+.ap-pie b { color: var(--texto); font-variant-numeric: tabular-nums; }
+.ap-debe b { color: var(--apartado); }
+.ap-acc { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.ap-acc button:not(.link) { padding: 6px 10px; }
+.ap-acc .link { margin-left: auto; }
+#modal-apartado, #modal-abono, #modal-unificar { width: min(520px, 94vw); }
+#modal-apartado h2, #modal-unificar h2 { display: flex; align-items: center; gap: 8px; }
+#modal-apartado h2 { color: var(--apartado); }
+.ap-fecha { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; font-size: 13px;
+  background: color-mix(in srgb, var(--apartado) 10%, transparent); }
+.ap-resumen { padding: 10px 12px; border: 1px solid var(--borde); border-radius: var(--radio); margin-bottom: 12px; }
+.ap-resumen ul { list-style: none; margin: 0; padding: 0; }
+.ap-resumen li { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
+.ap-total { display: flex; justify-content: space-between; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--borde); font-size: 18px; }
+.ap-abono { display: flex; gap: 6px; }
+.ap-abono input { flex: 1; font-size: 18px; }
+.ap-saldo { margin: 10px 0 0; padding: 10px 12px; border-radius: var(--radio); background: var(--hover); }
+.ap-saldo b { font-variant-numeric: tabular-nums; }
+.ap-saldo.mal { color: var(--peligro); }
+.un-lista li { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+
+/* Rápido: el carrito ya está todo en el inventario → la venta va a Ventas */
+.r-todo-inv { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; padding: 10px 12px; border-radius: var(--radio);
+  background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--texto); font-size: 14px; }
+.r-todo-inv svg.ico { color: var(--ok); flex: none; margin-top: 2px; }
+
+/* Rápido: ventas recién registradas en el panel derecho */
+.historial li.nueva { border-left: 3px solid var(--acento); padding-left: 10px; animation: aparecer 1.2s ease; }
+.historial li.nueva::before { content: "Recién registrada"; display: inline-block; margin-bottom: 2px; font-size: 11px; font-weight: 600;
+  color: var(--acento); text-transform: uppercase; letter-spacing: .03em; }
+@keyframes aparecer { from { background: color-mix(in srgb, var(--acento) 18%, transparent); } to { background: transparent; } }
+.r-pas-zona .historial li.nueva { border-left-color: var(--aviso); }
+.r-pas-zona .historial li.nueva::before { color: var(--aviso); }
+
+/* Registro rápido: columnas del día */
+.dia-cols { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--borde); }
+.dia-cols > div { display: flex; flex-direction: column; gap: 2px; padding: 12px 18px; }
+.dia-cols > div + div { border-left: 1px solid var(--borde); }
+.dia-cols span { font-size: 12px; color: var(--texto-2); text-transform: uppercase; letter-spacing: .03em; }
+.dia-cols b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.dia-cols .tot { background: color-mix(in srgb, var(--acento) 7%, transparent); }
+.dia-cols .tot b { color: var(--acento); }
+.dia-cab .dia-pasar, .dia-cab .dia-ok { margin-left: auto; }
+.dia-pasar { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; }
+.dia-pasar .meta-b { font-weight: 400; opacity: .85; }
+.dia-abonos { margin: 0; padding: 8px 18px; border-bottom: 1px solid var(--borde); display: flex; align-items: center; gap: 6px; }
+@media (max-width: 700px) { .dia-cols { grid-template-columns: repeat(2, 1fr); } }
