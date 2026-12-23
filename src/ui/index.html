@@ -142,7 +142,7 @@
     <p class="r-pend" id="r-pend" hidden></p>
 
     <div class="r-tab activa" id="rt-inicio">
-      <div class="grid2 ventas">
+      <div class="grid2 ventas" id="rt-venta">
         <div class="panel r-vender">
           <div class="r-paso"><span class="r-num">1</span> Busca el producto y tócalo para añadirlo al carrito</div>
           <div class="r-buscador" data-ico="search">
@@ -197,7 +197,7 @@
             </form>
             <p class="meta">Solo nombre y precio: escríbelo como salga, se corrige solo y detecta el tipo y las referencias a las que sirve. <b>Añadir al carrito</b> lo registra y lo pone en la venta. El costo y las cantidades se ponen después, al pasarlo al inventario principal.</p>
           </div>
-          <div class="panel"><h2>Ventas de hoy <span class="sub-h2" id="r-hoy-total"></span></h2><ul class="lista historial" id="r-hoy"></ul></div>
+          <div class="panel"><h2><span id="r-hoy-tit">Ventas de hoy</span> <span class="sub-h2" id="r-hoy-total"></span></h2><ul class="lista historial" id="r-hoy"></ul></div>
         </div>
       </div>
     </div>
@@ -211,7 +211,20 @@
     </div>
 
     <div class="r-tab" id="rt-registro">
-      <div class="r-barra">
+      <div class="r-pas-ini" id="r-pas-ini" data-ico="history">
+        <span>¿Quedaron ventas sin registrar otro día? Elige el día y regístralas como si fuera ese día.</span>
+        <input type="date" id="r-pas-fecha">
+        <button class="primario" id="r-pas-ir" data-ico="shopping-cart">Registrar ventas de ese día</button>
+      </div>
+      <div class="r-pas-zona" id="r-pas-zona" hidden>
+        <div class="r-pas-banner" data-ico="history">
+          <span>Estás registrando <b>ventas pasadas</b> del día <b id="r-pas-dia"></b></span>
+          <input type="date" id="r-pas-cambiar" title="Cambiar de día">
+          <button id="r-pas-salir" data-ico="check">Terminar</button>
+        </div>
+        <div id="r-pas-slot"></div>
+      </div>
+      <div class="r-barra" id="r-reg-barra">
         <div class="segmentado" id="r-reg-periodos"><button data-p="dia">Día</button><button data-p="mes" class="activo">Mes</button><button data-p="anio">Año</button></div>
         <input type="date" id="r-reg-fecha">
       </div>

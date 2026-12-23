@@ -569,3 +569,22 @@ header button { white-space: nowrap; }
 .r-reg-acc button { flex: 1; padding: 13px 12px; font-size: 15px; font-weight: 600; border-radius: 10px; }
 .r-registrar.destello { animation: r-destello 1.4s ease-out; }
 @keyframes r-destello { 0%, 35% { border-color: var(--acento); box-shadow: 0 0 0 5px color-mix(in srgb, var(--acento) 30%, transparent); } 100% { box-shadow: 0 0 0 0 transparent; } }
+
+/* Rápido · registrar ventas de un día pasado (naranja) */
+.r-pas-ini { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 18px; margin-bottom: 16px;
+  border: 2px dashed var(--aviso); border-radius: 14px; background: color-mix(in srgb, var(--aviso) 7%, var(--superficie)); font-size: 15px; }
+.r-pas-ini[hidden], .r-pas-zona[hidden] { display: none; }
+.r-pas-ini > svg.ico { width: 24px; height: 24px; color: var(--aviso); }
+.r-pas-ini > span { flex: 1 1 260px; }
+.r-pas-ini input[type=date] { width: auto; font-size: 15px; padding: 9px 12px; }
+.r-pas-ini button.primario { background: var(--aviso); padding: 10px 16px; font-weight: 600; }
+.r-pas-zona { --acento: var(--aviso); }
+:root[data-theme="dark"] .r-pas-zona { --acento-texto: #1a1206; }
+.r-pas-banner { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 18px; margin-bottom: 16px;
+  border-radius: 14px; background: var(--aviso); color: var(--acento-texto, #fff); font-size: 17px; box-shadow: 0 6px 18px color-mix(in srgb, var(--aviso) 30%, transparent); }
+:root:not([data-theme="dark"]) .r-pas-banner { color: #fff; }
+.r-pas-banner > svg.ico { width: 26px; height: 26px; }
+.r-pas-banner > span { flex: 1 1 280px; }
+.r-pas-banner input[type=date] { width: auto; padding: 7px 10px; border: 0; background: #fff; color: #191919; color-scheme: light; font-weight: 600; }
+.r-pas-banner button { background: rgba(255,255,255,.95); color: #6b3f00; border: 0; font-weight: 700; padding: 9px 16px; }
+.r-pas-zona .r-carro.lleno { border-color: var(--aviso); }

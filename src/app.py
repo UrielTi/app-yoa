@@ -196,6 +196,20 @@ def ahora() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
+def fecha_registro(dia: str | None) -> str:
+    """Fecha y hora para guardar algo hecho otro día (ventas que no se alcanzaron a registrar).
+    Vacío = ahora. Con «2026-12-22» = ese día a la hora actual. Nunca un día futuro."""
+    if not dia:
+        return ahora()
+    try:
+        d = dt.date.fromisoformat(str(dia)[:10])
+    except ValueError:
+        raise ValueError("La fecha no es válida")
+    if d > dt.date.today():
+        raise ValueError("No se puede registrar en un día que todavía no llega")
+    return f"{d.isoformat()}T{dt.datetime.now():%H:%M:%S}"
+
+
 def normalizar(s: str) -> str:
     """Minúsculas y sin tildes, para buscar sin importar cómo se escriba."""
     s = unicodedata.normalize("NFD", str(s or "").lower())
@@ -988,6 +1002,10 @@ class Api:
         if precio <= 0:
             return {"ok": False, "error": "Escribe el precio de venta"}
         rid = int(p.get("id") or 0)
+        try:
+            creado = fecha_registro(p.get("fecha"))   # registrado el día que se vendió (si fue otro día)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
         with conectar_rapido() as rc:
             for r in rc.execute("SELECT id, nombre FROM productos WHERE activo = 1 AND id != ?", (rid,)):
                 if normalizar(r["nombre"]) == normalizar(nombre):
@@ -998,7 +1016,7 @@ class Api:
                            (nombre, precio, tipo, refs_json, ahora(), rid))
             else:
                 rid = rc.execute("INSERT INTO productos (nombre, precio, tipo, refs, creado, actualizado) VALUES (?,?,?,?,?,?)",
-                                 (nombre, precio, tipo, refs_json, ahora(), ahora())).lastrowid
+                                 (nombre, precio, tipo, refs_json, creado, ahora())).lastrowid
         return {"ok": True, "id": rid, "nombre": nombre, "tipo": tipo, "refs": refs, "correcciones": correcciones}
 
     def rapido_eliminar_producto(self, rid: int):
@@ -1012,8 +1030,13 @@ class Api:
             rc.execute("UPDATE productos SET activo=0, actualizado=? WHERE id=?", (ahora(), int(rid)))
         return {"ok": True}
 
-    def rapido_registrar_venta(self, items: list, metodo: str = "", descuento: float = 0, nota: str = ""):
-        """Venta rápida: cada línea trae {origen, id, precio, cantidad=1}. El precio se puede cambiar."""
+    def rapido_registrar_venta(self, items: list, metodo: str = "", descuento: float = 0, nota: str = "", fecha: str = ""):
+        """Venta rápida: cada línea trae {origen, id, precio, cantidad=1}. El precio se puede cambiar.
+        Con `fecha` («2026-12-22») queda en ese día: para ventas que no se alcanzaron a registrar."""
+        try:
+            cuando = fecha_registro(fecha)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
         if not items:
             return {"ok": False, "error": "Agrega al menos un producto"}
         metodo = " ".join(str(metodo or "").split())
@@ -1049,7 +1072,7 @@ class Api:
                 return {"ok": False, "error": "El descuento debe ser menor que el total de la venta"}
             total = round(subtotal - descuento, 2)
             vid = rc.execute("INSERT INTO ventas (fecha, subtotal, descuento, total, metodo_pago, nota) VALUES (?,?,?,?,?,?)",
-                             (ahora(), round(subtotal, 2), descuento, total, metodo, nota or "")).lastrowid
+                             (cuando, round(subtotal, 2), descuento, total, metodo, nota or "")).lastrowid
             for origen, pid, nombre, cant, lista, precio in lineas:
                 rc.execute("""INSERT INTO venta_items (venta_id, origen, producto_id, nombre, cantidad, precio_lista, precio_unit, subtotal)
                               VALUES (?,?,?,?,?,?,?,?)""", (vid, origen, pid, nombre, cant, lista, precio, round(precio * cant, 2)))

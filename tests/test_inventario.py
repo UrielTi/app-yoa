@@ -420,6 +420,24 @@ class TestRapido(Base):
         self.assertEqual([p["nombre"] for p in dias[0]["productos"]], ["Cable"])
         self.assertIn(vid, [v["id"] for v in self.api.rapido_ventas("nequi")])
 
+    def test_registrar_ventas_de_un_dia_pasado(self):
+        import datetime as dt
+        ayer = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+        manana = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+        r = self.api.rapido_guardar_producto({"nombre": "Cargador olvidado", "precio": 20000, "fecha": ayer})
+        self.assertTrue(r["ok"], r)
+        v = self.api.rapido_registrar_venta([{"origen": "rapido", "id": r["id"], "precio": 20000}], "Efectivo", 0, "", ayer)
+        self.assertTrue(v["ok"], v)
+        dia = self.api.rapido_registro("dia", ayer)["dias"]
+        self.assertEqual(len(dia), 1, "el producto y la venta quedan en el día de ayer")
+        self.assertEqual(([p["nombre"] for p in dia[0]["productos"]], dia[0]["n_ventas"], dia[0]["total"]), (["Cargador Olvidado"], 1, 20000))
+        self.assertEqual(self.api.rapido_registro("dia", dt.date.today().isoformat())["dias"], [], "hoy no aparece nada")
+        self.assertIn("todavía no llega", self.api.rapido_registrar_venta([{"origen": "rapido", "id": r["id"]}], "Nequi", 0, "", manana)["error"])
+        self.assertFalse(self.api.rapido_guardar_producto({"nombre": "Otro", "precio": 1000, "fecha": "ayer"})["ok"])
+        # al pasarlo al inventario, la venta conserva el día de ayer
+        self.api.extraer_productos([{"id": r["id"], "costo": 8000, "disponible": 2}])
+        self.assertEqual(self.api.resumen("dia", ayer)["totales"]["total"], 20000)
+
 
 # ------------------------------------------------------------------ actualizador
 # ------------------------------------------------------------------ corrector de nombres

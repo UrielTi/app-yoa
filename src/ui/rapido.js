@@ -9,6 +9,8 @@ const R = {
   regPeriodo: "mes", regFecha: null, metPeriodo: "dia", metFecha: null,
   ext: {}, // valores escritos en la ventana de extraer (se conservan al cambiar las fechas)
   literal: false, // «Dejar como lo escribí»: no aplicar el corrector
+  pasado: null,   // «2026-12-22»: registrando ventas de un día pasado (en Registro rápido)
+  modo: "hoy", carritos: { hoy: [], pasado: [] }, // cada modo con su propio carrito
 };
 const pl = (n, uno, varios = uno + "s") => `${n} ${n === 1 ? uno : varios}`;
 const hora = (iso) => iso.slice(11, 16);
@@ -21,7 +23,45 @@ async function pintarRapido() {
   $("#r-pend").hidden = !(p.productos || p.ventas);
   $("#r-pend").innerHTML = `${ico("arrow-down-to-line")}<span>Por pasar al inventario principal: <b>${pl(p.productos, "producto")}</b> y <b>${pl(p.ventas, "venta")}</b>.
     Hazlo desde <a href="#" data-ir="inventario">Inventario</a> o <a href="#" data-ir="ventas">Ventas</a> → <b>Extraer de Rápido</b>.</span>`;
+  rUbicarVenta();
   await { inicio: rInicio, inventario: rInventario, registro: rRegistro, metricas: rMetricas }[R.tab]();
+}
+
+/* La ventana de vender es una sola: vive en Inicio rápido, o en Registro rápido mientras se
+ * registran ventas de un día pasado. Cada lugar conserva su propio carrito. */
+function rUbicarVenta() {
+  const modo = R.tab === "registro" && R.pasado ? "pasado" : "hoy";
+  if (modo === R.modo) return;
+  R.carritos[R.modo] = R.carrito;
+  R.carrito = R.carritos[modo];
+  R.modo = modo;
+  const venta = $("#rt-venta");
+  (modo === "pasado" ? $("#r-pas-slot") : $("#rt-inicio")).appendChild(venta);
+  rMetodo(null);
+  rDescuento(false);
+  $("#r-buscar").value = "";
+  $("#r-reg-nombre").value = "";
+  rPrevia();
+}
+
+// día en que se guarda lo que se registra/vende ahora: el pasado solo dentro de Registro rápido
+const rDia = () => (R.modo === "pasado" ? R.pasado : "");
+const fechaDia = (iso) => new Date(iso + "T12:00:00").toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long" }).replace(/^\p{L}/u, (c) => c.toUpperCase());
+const ayerISO = () => { const d = new Date(Date.now() - new Date().getTimezoneOffset() * 60000 - 864e5); return d.toISOString().slice(0, 10); };
+
+function rEntrarPasado(fecha) {
+  if (!fecha) return aviso("Elige el día", true);
+  if (fecha > hoyISO()) return aviso("Ese día todavía no llega", true);
+  if (fecha === hoyISO()) { aviso("Las ventas de hoy se registran en Inicio rápido"); return rTab("inicio"); }
+  R.pasado = fecha;
+  pintarRapido().then(() => $("#r-buscar").focus());
+}
+
+function rSalirPasado() {
+  if (R.carrito.length && !confirm("El carrito tiene productos sin registrar. ¿Salir igual? Se descartan.")) return;
+  R.carritos.pasado = R.carrito = [];
+  R.pasado = null;
+  pintarRapido();
 }
 
 function rTab(t) {
@@ -34,15 +74,19 @@ function rTab(t) {
 async function rInicio() {
   await rBuscar();
   rPintarCarrito();
-  const dia = (await api.rapido_registro("dia", hoyISO())).dias[0];
+  const dia = (await api.rapido_registro("dia", rDia() || hoyISO())).dias[0];
   const ventas = dia ? dia.ventas : [];
+  $("#r-hoy-tit").textContent = rDia() ? `Ventas del ${fechaDia(rDia())}` : "Ventas de hoy";
   $("#r-hoy-total").textContent = dia && dia.n_ventas ? `· ${pl(dia.n_ventas, "venta")} · ${dinero(dia.total)}` : "";
-  $("#r-hoy").innerHTML = ventas.length ? ventas.map((v) => rVentaHTML(v)).join("") : `<li class="meta">Aún no hay ventas hoy en Rápido.</li>`;
+  $("#r-hoy").innerHTML = ventas.length ? ventas.map((v) => rVentaHTML(v)).join("")
+    : `<li class="meta">${rDia() ? "Aún no hay ventas registradas ese día." : "Aún no hay ventas hoy en Rápido."}</li>`;
 }
 
 async function rBuscar() {
   const q = $("#r-buscar").value.trim();
   const r = await api.rapido_productos(q, true);
+  if ($("#r-buscar").value.trim() !== q) return;   // ya escribieron otra cosa: vale la búsqueda más nueva
+  R.qBuscado = q;
   const rap = r.rapidos.slice(0, q ? 30 : 10), pri = q ? r.principal.slice(0, 10) : [];
   R.sug = [...rap, ...pri];
   R.sel = Math.min(R.sel, Math.max(R.sug.length - 1, 0));
@@ -140,13 +184,13 @@ async function rCobrar() {
   const { subtotal, descuento } = rTotales();
   if (descuento >= subtotal) { $("#r-desc-monto").focus(); return aviso("El descuento debe ser menor que el total", true); }
   const r = await api.rapido_registrar_venta(R.carrito.map(({ origen, id, precio, cantidad }) => ({ origen, id, precio, cantidad })),
-    metodo, descuento, $("#r-nota").value);
+    metodo, descuento, $("#r-nota").value, rDia());
   if (!r.ok) return aviso(r.error, true);
-  R.carrito = [];
+  R.carrito.length = 0;   // vacía el carrito del modo actual (hoy o día pasado)
   $("#r-nota").value = "";
   rDescuento(false);
   rMetodo(null);
-  aviso(`Venta rápida #${r.id} · ${dinero(r.total)}`);
+  aviso(`Venta rápida #${r.id} · ${dinero(r.total)}${rDia() ? ` · guardada el ${fechaDia(rDia()).toLowerCase()}` : ""}`);
   refrescar();
   if (metodo !== "Efectivo") pedirComprobante(r.id, r.total, metodo, "rapido");
 }
@@ -155,7 +199,7 @@ async function rRegistrar(vender) {
   const escrito = $("#r-reg-nombre").value.trim(), precio = numero($("#r-reg-precio").value);
   if (!escrito) { $("#r-reg-nombre").focus(); return aviso("Escribe el nombre del producto", true); }
   if (!(precio > 0)) { $("#r-reg-precio").focus(); return aviso("Escribe el precio de venta", true); }
-  const r = await api.rapido_guardar_producto({ nombre: escrito, precio, literal: R.literal });
+  const r = await api.rapido_guardar_producto({ nombre: escrito, precio, literal: R.literal, fecha: rDia() });
   if (!r.ok) return aviso(r.error, true);
   const nombre = r.nombre || escrito;
   $("#r-reg-nombre").value = "";
@@ -260,6 +304,17 @@ function rFormProducto(p = {}) {
 
 /* ---------------------------------------------------------------- REGISTRO RÁPIDO: bitácora por día */
 async function rRegistro() {
+  const pasado = !!R.pasado;
+  $("#r-pas-ini").hidden = pasado;
+  $("#r-pas-zona").hidden = !pasado;
+  ["#r-reg-barra", "#r-reg-etiqueta", "#r-reg-dias"].forEach((s) => ($(s).hidden = pasado));
+  $("#r-pas-fecha").max = $("#r-pas-cambiar").max = hoyISO();
+  if (!$("#r-pas-fecha").value) $("#r-pas-fecha").value = ayerISO();
+  if (pasado) {
+    $("#r-pas-dia").textContent = fechaDia(R.pasado);
+    $("#r-pas-cambiar").value = R.pasado;
+    return rInicio();
+  }
   R.regFecha = R.regFecha || hoyISO();
   $("#r-reg-fecha").value = R.regFecha;
   $$("#r-reg-periodos button").forEach((b) => b.classList.toggle("activo", b.dataset.p === R.regPeriodo));
@@ -564,6 +619,8 @@ function enlazarRapido() {
     }
     if (e.key === "Enter") {
       e.preventDefault();
+      // Enter antes de que lleguen las sugerencias de lo escrito: buscar primero (si no, agrega lo de antes)
+      if (R.qBuscado !== bus.value.trim()) return rBuscar().then(() => R.qBuscado === bus.value.trim() && bus.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" })));
       if (R.sug.length) rAgregar(R.sug[R.sel]);
       else if (bus.value.trim()) rPasarAlRegistro();
     }
@@ -640,6 +697,18 @@ function enlazarRapido() {
     const r = await api.rapido_eliminar_producto(p.id);
     r.ok ? aviso("Quitado de Rápido") : aviso(r.error, true);
     refrescar();
+  });
+
+  // registrar ventas de un día pasado (dentro de Registro rápido)
+  $("#r-pas-ir").onclick = () => rEntrarPasado($("#r-pas-fecha").value);
+  $("#r-pas-fecha").addEventListener("keydown", (e) => { if (e.key === "Enter") rEntrarPasado(e.target.value); });
+  $("#r-pas-salir").onclick = rSalirPasado;
+  $("#r-pas-cambiar").addEventListener("change", (e) => {
+    const f = e.target.value;
+    if (!f || f === R.pasado) return;
+    if (f >= hoyISO()) { e.target.value = R.pasado; return aviso("Elige un día anterior a hoy", true); }
+    R.pasado = f;   // el carrito se conserva: se registrará en el día nuevo
+    pintarRapido();
   });
 
   // registro y métricas
