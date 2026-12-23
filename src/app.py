@@ -1084,6 +1084,7 @@ class Api:
             precio = 0
         if precio <= 0:
             return {"ok": False, "error": "Escribe el precio de venta"}
+        refs = self._sumar_refs(refs, p.get("refs_extra"))
         rid = int(p.get("id") or 0)
         try:
             creado = fecha_registro(p.get("fecha"))   # registrado el día que se vendió (si fue otro día)
@@ -1101,6 +1102,25 @@ class Api:
                 rid = rc.execute("INSERT INTO productos (nombre, precio, tipo, refs, creado, actualizado) VALUES (?,?,?,?,?,?)",
                                  (nombre, precio, tipo, refs_json, creado, ahora())).lastrowid
         return {"ok": True, "id": rid, "nombre": nombre, "tipo": tipo, "refs": refs, "correcciones": correcciones}
+
+    def _sumar_refs(self, refs, extra):
+        """Otras referencias a las que también sirve (opcional, se escriben aparte del nombre)."""
+        out = list(refs)
+        for x in extra or []:
+            x = " ".join(str(x or "").split())
+            if not x:
+                continue
+            with conectar() as con:
+                conocidas = [r[0] for r in con.execute("SELECT nombre FROM referencias")]
+            r = corrector.formatear_ref(x, conocidas)   # «y9 prime» → «Y9 Prime»
+            if normalizar(r) not in {normalizar(y) for y in out}:
+                out.append(r)
+        return out
+
+    def rapido_referencia(self, texto: str):
+        """Cómo queda escrita una referencia que se añade a mano."""
+        texto = " ".join(str(texto or "").split())
+        return {"refs": self._sumar_refs([], [texto]) if texto else []}
 
     def rapido_eliminar_producto(self, rid: int):
         with conectar_rapido() as rc:

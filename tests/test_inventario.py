@@ -498,11 +498,25 @@ class TestCorrector(unittest.TestCase):
         self.ver("estuche de silicona g22", "Estuche de silicona G22", "Estuche de silicona", ["G22"],
                  tipos_conocidos=["Estuche de silicona"])
 
+    def test_enlaces_en_minuscula_y_numeros_que_no_son_celulares(self):
+        self.ver("estuche 360 y9 prime", "Estuche 360 Y9 Prime", "Estuche 360", ["Y9 Prime"])
+        self.ver("estuche de silicon para a15", "Estuche de Silicon A15", "Estuche de Silicon", ["A15"])
+        self.ver("vidrio para el iphone 15", "Vidrio iPhone 15", "Vidrio", ["iPhone 15"])
+        self.ver("forro con tapa del a15", "Forro con Tapa A15", "Forro con Tapa", ["A15"])
+        self.ver("cargador de carro", "Cargador de Carro", "Cargador de Carro", [])
+        self.ver("nokia 105", "Nokia 105", "", ["Nokia 105"])
+
     def test_texto_vacio(self):
         self.assertEqual(corrector.interpretar("   ")["nombre"], "")
 
 
 class TestRapidoCorrector(Base):
+    def test_otras_referencias_se_anaden_aparte_del_nombre(self):
+        r = self.api.rapido_guardar_producto({"nombre": "estuche 360 y9 prime", "precio": 20000,
+                                              "refs_extra": ["y9 2019", "Y9 Prime", " "]})
+        self.assertEqual((r["nombre"], r["tipo"], r["refs"]), ("Estuche 360 Y9 Prime", "Estuche 360", ["Y9 Prime", "Y9 2019"]))
+        self.assertEqual(self.api.rapido_referencia("p30 lite")["refs"], ["P30 Lite"])
+
     def test_registrar_corrige_y_guarda_tipo_y_referencias(self):
         r = self.api.rapido_guardar_producto({"nombre": "blindado ifone 13 14", "precio": 15000})
         self.assertTrue(r["ok"], r)

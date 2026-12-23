@@ -50,7 +50,10 @@ PALABRAS = {
     "morado": "Morado", "lila": "Lila", "verde": "Verde", "amarillo": "Amarillo", "gris": "Gris",
     "dorado": "Dorado", "plateado": "Plateado", "naranja": "Naranja", "cafe": "Café", "beige": "Beige",
 }
-CONECTORES = {"de": "de", "para": "para", "con": "con", "sin": "sin", "en": "en", "a": "a"}
+# palabras de enlace: siempre en minúscula («Estuche de Cuero», no «Estuche De Cuero»)
+CONECTORES = {w: w for w in ("de", "del", "para", "con", "sin", "en", "a", "al", "el", "la", "los", "las",
+                             "por", "o", "un", "una", "tipo")}
+CONECTORES.pop("tipo")   # «tipo c» se une antes; «tipo» suelto es palabra
 
 # marcas y líneas: empiezan las REFERENCIAS
 MARCAS = {
@@ -162,7 +165,9 @@ def interpretar(texto: str, tipos_conocidos=(), refs_conocidas=()):
         if m:
             tipo_n.append(f); tipo.append(_medida(m))          # 20W, 9D, 10000 mAh van en el tipo
             continue
-        if _MODELO.match(f) and any(c.isdigit() for c in f):  # A15, 13, S24 → una referencia nueva
+        # un número solo de 3 o más cifras sin marca antes no es un celular: «estuche 360», «cable 100»
+        es_numero_tipo = f.isdigit() and len(f) >= 3 and not marca and not serie
+        if _MODELO.match(f) and any(c.isdigit() for c in f) and not es_numero_tipo:  # A15, 13, S24 → una referencia nueva
             cerrar()
             actual = [*marca, *([serie] if serie else []), f.upper()]
             serie = None
@@ -199,6 +204,13 @@ def interpretar(texto: str, tipos_conocidos=(), refs_conocidas=()):
             agregado = "Vidrio"
         elif tipo_n[0] in IMPLICA_ESTUCHE:
             agregado = "Estuche"
+    # un enlace suelto al principio o al final no es parte del tipo: «estuche para | A15» → «Estuche»
+    while tipo_n and tipo_n[-1] in CONECTORES:
+        tipo_n.pop(); tipo.pop()
+    while tipo_n and tipo_n[0] in CONECTORES:
+        tipo_n.pop(0); tipo.pop(0)
+    if tipo and not agregado:
+        tipo[0] = tipo[0][:1].upper() + tipo[0][1:]
     if not tipo_n and refs:
         tipo_txt = ""
     else:
@@ -234,3 +246,21 @@ def interpretar(texto: str, tipos_conocidos=(), refs_conocidas=()):
     nombre = " ".join(x for x in [tipo_txt, " / ".join(refs)] if x)
     return {"original": original, "nombre": nombre, "tipo": tipo_txt, "refs": refs,
             "correcciones": correcciones, "agregado": agregado}
+
+
+def formatear_ref(texto: str, refs_conocidas=()) -> str:
+    """Una referencia escrita a mano («y9 2019», «iphone 15 pro max»): se respeta entera, solo se arregla
+    cómo se escribe cada palabra. Si ya existe en el inventario se usa como está escrita allí."""
+    clave = lambda x: " ".join(_n(x).split())
+    for r in refs_conocidas:
+        if clave(r) == clave(texto):
+            return r
+    partes = []
+    for f in _preparar(texto):
+        if f == "/":
+            continue
+        if any(c.isdigit() for c in f):
+            partes.append(f.upper())
+        else:
+            partes.append(_bonito(_palabra(f)[0]))
+    return " ".join(partes) or " ".join(str(texto).split())

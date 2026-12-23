@@ -11,6 +11,7 @@ const R = {
   literal: false, // «Dejar como lo escribí»: no aplicar el corrector
   pasado: null,   // «2026-12-22»: registrando ventas de un día pasado (en Registro rápido)
   modo: "hoy", carritos: { hoy: [], pasado: [] }, // cada modo con su propio carrito
+  refsExtra: [], // otras referencias a las que sirve el producto que se está registrando
   nuevas: new Set(), // ventas registradas en esta sesión («r12» rápida, «p40» de Ventas): se resaltan
 };
 const pl = (n, uno, varios = uno + "s") => `${n} ${n === 1 ? uno : varios}`;
@@ -325,24 +326,45 @@ async function rRegistrar(vender) {
   const escrito = $("#r-reg-nombre").value.trim(), precio = numero($("#r-reg-precio").value);
   if (!escrito) { $("#r-reg-nombre").focus(); return aviso("Escribe el nombre del producto", true); }
   if (!(precio > 0)) { $("#r-reg-precio").focus(); return aviso("Escribe el precio de venta", true); }
-  const r = await api.rapido_guardar_producto({ nombre: escrito, precio, literal: R.literal, fecha: rDia() });
+  const r = await api.rapido_guardar_producto({ nombre: escrito, precio, literal: R.literal, fecha: rDia(), refs_extra: R.refsExtra });
   if (!r.ok) return aviso(r.error, true);
   const nombre = r.nombre || escrito;
   $("#r-reg-nombre").value = "";
   $("#r-reg-precio").value = "";
   R.literal = false;
+  R.refsExtra = [];
   rPrevia();
   if (vender) { rAgregar({ origen: "rapido", id: r.id, nombre, precio }); aviso(`«${nombre}» registrado y añadido al carrito`); }
   else { aviso(`«${nombre}» registrado en Rápido`); rBuscar(); $("#r-reg-nombre").focus(); }
 }
 
 /* Vista previa del corrector: cómo va a quedar, el tipo y las referencias que detectó. */
-const refsTexto = (refs) => refs.length > 1 ? `Sirve para ${refs.length} referencias: <b>${refs.map(esc).join("</b> · <b>")}</b>` : `Sirve para: <b>${esc(refs[0])}</b>`;
+// Las referencias van aparte del nombre: las que se detectaron y otras que se añaden con «+» (opcional).
+function refsHTMLPrevia(detectadas) {
+  const extra = R.refsExtra.filter((x) => !detectadas.some((d) => norm(d) === norm(x)));
+  const todas = [...detectadas.map((r) => `<span class="chip-ref">${esc(r)}</span>`),
+    ...extra.map((r) => `<span class="chip-ref extra">${esc(r)}<button type="button" data-ref-x="${esc(r)}" title="Quitar">×</button></span>`)];
+  return `<div class="r-prev-refs">
+    <span class="r-prev-tit">${todas.length ? `Sirve para ${todas.length === 1 ? "la referencia" : `las ${todas.length} referencias`}:` : "Sin referencia de celular"}</span>
+    ${todas.join("")}
+    <button type="button" class="r-ref-mas" data-ref-mas title="Opcional: otros celulares a los que también le sirve">${ico("plus")} ${todas.length ? "Otra" : "Añadir referencia"}</button>
+    <span class="r-ref-nueva" hidden><input list="lista-refs" placeholder="Ej.: Y9 Prime 2019" data-ref-inp><button type="button" data-ref-ok>Añadir</button></span>
+  </div>`;
+}
+
+async function rAnadirRef() {
+  const inp = $("[data-ref-inp]"), texto = inp?.value.trim();
+  if (!texto) return inp?.focus();
+  const { refs } = await api.rapido_referencia(texto);
+  for (const r of refs) if (!R.refsExtra.some((x) => norm(x) === norm(r))) R.refsExtra.push(r);
+  await rPrevia();
+  $("[data-ref-mas]")?.click();   // deja el campo abierto para añadir otra
+}
 async function rPrevia() {
   const caja = $("#r-reg-prev"), texto = $("#r-reg-nombre").value.trim();
-  if (!texto) { caja.hidden = true; return; }
+  if (!texto) { caja.hidden = true; R.refsExtra = []; return; }
   if (R.literal) {
-    caja.innerHTML = `<div>Se registrará tal cual: <b>${esc(texto)}</b></div><button type="button" class="link" data-corregir>Corregir automáticamente</button>`;
+    caja.innerHTML = `<div>Se registrará tal cual: <b>${esc(texto)}</b></div>${refsHTMLPrevia([])}<button type="button" class="link" data-corregir>Corregir automáticamente</button>`;
     caja.hidden = false;
     return;
   }
@@ -353,8 +375,8 @@ async function rPrevia() {
     <div>${igual ? "Se registrará como" : "Se corrige a"} <b class="r-prev-nombre">${esc(it.nombre)}</b></div>
     <div class="r-prev-det">
       ${it.tipo ? `<span class="chip">Tipo: ${esc(it.tipo)}</span>` : ""}
-      ${it.refs.length ? `<span class="chip vendido">${refsTexto(it.refs)}</span>` : '<span class="meta">Sin referencia de celular</span>'}
     </div>
+    ${refsHTMLPrevia(it.refs)}
     ${it.correcciones.length || it.agregado ? `<div class="meta">${[
       ...it.correcciones.map(([de, a]) => `<s>${esc(de)}</s> → ${esc(a)}`),
       it.agregado ? `se agregó «${esc(it.agregado)}»` : ""].filter(Boolean).join(" · ")}</div>` : ""}
@@ -821,7 +843,18 @@ function enlazarRapido() {
   // registrar (con corrector)
   $("#r-form-reg").addEventListener("submit", (e) => { e.preventDefault(); rRegistrar(e.submitter?.value === "vender"); });
   $("#r-reg-nombre").addEventListener("input", debounce(rPrevia, 180));
+  $("#r-reg-prev").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches("[data-ref-inp]")) { e.preventDefault(); rAnadirRef(); }
+  });
   $("#r-reg-prev").addEventListener("click", (e) => {
+    if (e.target.closest("[data-ref-mas]")) {
+      e.target.closest("[data-ref-mas]").hidden = true;
+      $(".r-ref-nueva").hidden = false;
+      return $("[data-ref-inp]").focus();
+    }
+    if (e.target.closest("[data-ref-ok]")) return rAnadirRef();
+    const x = e.target.closest("[data-ref-x]");
+    if (x) { R.refsExtra = R.refsExtra.filter((r) => r !== x.dataset.refX); return rPrevia(); }
     if (e.target.closest("[data-literal]")) R.literal = true;
     else if (e.target.closest("[data-corregir]")) R.literal = false;
     else return;
