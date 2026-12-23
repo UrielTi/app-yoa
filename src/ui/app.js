@@ -68,6 +68,9 @@ function resaltar(texto, q) {
   const marca = new Array(chars.length).fill(false);
   for (const t of tokens) {
     for (let k = plano.indexOf(t); k !== -1; k = plano.indexOf(t, k + 1)) {
+      // igual que el buscador: al inicio de una palabra, y los números completos («17» no en «170»)
+      if (k > 0 && /[a-z0-9]/.test(plano[k - 1])) continue;
+      if (/\d$/.test(t) && /\d/.test(plano[k + t.length] || "")) continue;
       for (let j = k; j < k + t.length; j++) marca[mapa[j]] = true;
     }
   }

@@ -125,6 +125,28 @@ class TestProductos(Base):
 
 
 # ------------------------------------------------------------------ ventas
+class TestBuscar(Base):
+    def test_referencia_completa_y_variaciones(self):
+        p17 = self.producto("Vidrio blindado", ["iPhone 17 Pro"])
+        pmax = self.producto("Vidrio blindado", ["iPhone 17 Pro Max"])
+        self.producto("Vidrio blindado", ["iPhone 11 Pro", "iPhone 17"])   # sirve para el 17, pero no para el 17 Pro
+        self.producto("Vidrio blindado", ["iPhone 12 Pro"])
+        self.producto("Vidrio blindado", ["iPhone 170"])
+        ids = [p["id"] for p in self.api.listar_productos("vidrio iphone 17 pro")]
+        self.assertEqual(ids, [p17, pmax])            # la exacta primero, luego la variación
+        self.assertEqual(len(self.api.listar_productos("17")), 3)   # no encuentra «170»
+        self.assertEqual(len(self.api.listar_productos("blind")), 5)
+
+    def test_ventas_por_referencia(self):
+        a = self.producto("Vidrio blindado", ["iPhone 11 Pro", "iPhone 17"])
+        b = self.producto("Vidrio blindado", ["iPhone 17 Pro"])
+        va = self.api.registrar_venta([{"id": a, "cantidad": 1}], "", "Efectivo")["id"]
+        vb = self.api.registrar_venta([{"id": b, "cantidad": 1}], "", "Efectivo")["id"]
+        self.assertEqual([v["id"] for v in self.api.listar_ventas("17 pro")], [vb])
+        self.assertEqual({v["id"] for v in self.api.listar_ventas("iphone 17")}, {va, vb})
+        self.assertEqual([v["id"] for v in self.api.listar_ventas(f"#{va}")], [va])
+
+
 class TestPreferencias(Base):
     def test_el_tema_se_recuerda_al_reabrir_la_app(self):
         self.assertEqual(self.api.preferencias(), {})

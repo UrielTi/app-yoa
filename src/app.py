@@ -260,6 +260,60 @@ def normalizar(s: str) -> str:
     return "".join(c for c in s if unicodedata.category(c) != "Mn")
 
 
+def _palabra_en(t: str, texto: str) -> bool:
+    """La palabra buscada aparece al inicio de una palabra del texto («blind» → «blindado»).
+    Si termina en número, el número debe estar completo: «17» no encuentra «170» ni «a17»."""
+    fin = r"(?![0-9])" if t[-1:].isdigit() else ""
+    return re.search(r"(?<![a-z0-9])" + re.escape(t) + fin, texto) is not None
+
+
+def coincidencia(tokens: list, general: str, refs=()) -> int:
+    """¿El producto sirve para lo buscado? Lo que no está en el tipo (o código, categoría…) debe estar
+    junto en UNA misma referencia: «vidrio 17 pro» no encuentra un vidrio para «iPhone 11 Pro, iPhone 17».
+    → 0 no coincide, 1 coincide (p. ej. «17 Pro Max»), 2 la referencia es justo lo buscado («17 Pro»)."""
+    if not tokens:
+        return 1
+    g = normalizar(general)
+    faltan = [t for t in tokens if not _palabra_en(t, g)]
+    if not faltan:
+        return 1
+    mejor = 0
+    for r in refs:
+        r = normalizar(r)
+        if all(_palabra_en(t, r) for t in faltan):
+            palabras = re.findall(r"[a-z0-9]+", r)
+            exacta = all(any(w.startswith(t) for t in faltan) for w in palabras if w not in ("iphone", "samsung", "galaxy"))
+            mejor = max(mejor, 2 if exacta else 1)
+    return mejor
+
+
+def partes_nombre(nombre: str):
+    """«Vidrio · iPhone 11 Pro, iPhone 12» → («Vidrio», [«iPhone 11 Pro», «iPhone 12»])."""
+    nombre = str(nombre or "")
+    for sep in (" · ", " / "):
+        if sep in nombre:
+            tipo, resto = nombre.split(sep, 1)
+            return tipo, [r.strip() for r in re.split(r",| / ", resto) if r.strip()]
+    return nombre, []
+
+
+def venta_coincide(q: str, v: dict) -> bool:
+    """Buscar una venta: por número (#12), por fecha (2026-12-20) o por lo vendido, nota y forma de pago,
+    con la misma regla de referencias que el inventario."""
+    q = q.strip()
+    if q.lstrip("#") == str(v["id"]) or (q[:1].isdigit() and "-" in q and v["fecha"].startswith(q)):
+        return True
+    tokens = normalizar(q).split()
+    extra = f"{v.get('metodo_pago') or ''} {v.get('nota') or ''}"
+    if coincidencia(tokens, extra):
+        return True
+    for i in v["items"]:
+        tipo, refs = partes_nombre(i["nombre"])
+        if coincidencia(tokens, f"{tipo} {extra}", refs):
+            return True
+    return False
+
+
 def nombre_completo(tipo: str, refs: list) -> str:
     return f"{tipo} · {', '.join(refs)}" if refs else tipo
 
@@ -535,13 +589,16 @@ class Api:
             prods = self._productos_con_refs(con)
         if tokens:
             def coincide(p):
-                texto = normalizar(" ".join([p["tipo"], p["categoria"], p["codigo"] or "", *p["refs"]]))
                 ubic = normalizar(p.get("ubicacion") or "")
                 # la ubicación cuenta solo si se escribe completa (b2, #1, #1-a1), para no mezclarla con referencias (a12)
                 partes = {ubic, *ubic.split("-")} if ubic else set()
-                return all(t in texto or t in partes for t in tokens)
-            prods = [p for p in prods if coincide(p)]
-        prods.sort(key=lambda p: (normalizar(p["tipo"]), normalizar(", ".join(p["refs"]))))
+                resto = [t for t in tokens if t not in partes]
+                return coincidencia(resto, " ".join([p["tipo"], p["categoria"], p["codigo"] or ""]), p["refs"])
+            for p in prods:
+                p["_c"] = coincide(p)
+            prods = [p for p in prods if p["_c"]]
+        # primero los que son justo lo buscado («17 Pro» antes que «17 Pro Max»)
+        prods.sort(key=lambda p: (-p.pop("_c", 1), normalizar(p["tipo"]), normalizar(", ".join(p["refs"]))))
         return prods
 
     @staticmethod
@@ -896,16 +953,11 @@ class Api:
     def listar_ventas(self, q: str = "", limite: int = 200):
         q = (q or "").strip()
         with conectar() as con:
-            if q:
-                ventas = filas(con.execute(
-                    """SELECT DISTINCT v.* FROM ventas v JOIN venta_items i ON i.venta_id = v.id
-                       WHERE i.nombre LIKE ? OR v.nota LIKE ? OR v.metodo_pago LIKE ? OR v.fecha LIKE ?
-                             OR CAST(v.id AS TEXT) = ?
-                       ORDER BY v.id DESC LIMIT ?""", (f"%{q}%", f"%{q}%", f"%{q}%", f"{q}%", q.lstrip("#"), int(limite))))
-            else:
-                ventas = filas(con.execute("SELECT * FROM ventas ORDER BY id DESC LIMIT ?", (int(limite),)))
+            ventas = filas(con.execute("SELECT * FROM ventas ORDER BY id DESC LIMIT ?", (5000 if q else int(limite),)))
             for v in ventas:
                 v["items"] = filas(con.execute("SELECT nombre, cantidad, precio_unit, subtotal FROM venta_items WHERE venta_id=?", (v["id"],)))
+        if q:
+            ventas = [v for v in ventas if venta_coincide(q, v)][:int(limite)]
         return ventas
 
     # ---------- reportes
@@ -1245,7 +1297,10 @@ class Api:
                 filas_.append(self._fila_registro(p, p["creado"], "nuevo", 0, p["costo"], p["precio"], "Sin stock inicial"))
         tokens = normalizar(q).split()
         if tokens:
-            filas_ = [f for f in filas_ if all(t in normalizar(f"{f['producto']} {f['codigo']} {f['nota']}") for t in tokens)]
+            def ok_(f):
+                tipo, refs = partes_nombre(f["producto"])
+                return coincidencia(tokens, f"{tipo} {f['codigo']} {f['nota']}", refs)
+            filas_ = [f for f in filas_ if ok_(f)]
         filas_.sort(key=lambda f: (f["fecha"], f["id_mov"]), reverse=True)
         dias = {}
         for f in filas_:
@@ -1334,10 +1389,11 @@ class Api:
         La búsqueda también entiende errores: «samsum» encuentra «Samsung»."""
         tokens = normalizar(q).split()
         corregido = normalizar(self._interpretar(q)["nombre"]).replace("/", " ").split() if tokens else []
-        ok = lambda texto: (all(t in normalizar(texto) for t in tokens) or
-                            (corregido and all(t in normalizar(texto) for t in corregido)))
+        def ok(r):
+            general, refs = (r["tipo"], r["refs"]) if r.get("refs") else (r["nombre"], [])
+            return coincidencia(tokens, general, refs) or (corregido and coincidencia(corregido, general, refs))
         with conectar_rapido() as rc, conectar() as con:
-            rapidos = [r for r in self._r_productos(rc, con) if ok(r["nombre"])]
+            rapidos = [r for r in self._r_productos(rc, con) if ok(r)]
             principal = []
             if incluir_principal:
                 enlazados = {r[0] for r in rc.execute("SELECT principal_id FROM productos WHERE principal_id IS NOT NULL")}
@@ -1512,8 +1568,7 @@ class Api:
         with conectar_rapido() as rc:
             ventas = self._r_ventas(rc, limite=2000 if tokens else limite)
         if tokens:
-            ventas = [v for v in ventas if all(t in normalizar(" ".join(
-                [v["fecha"], v["metodo_pago"], v["nota"] or "", f"#{v['id']}", *[i["nombre"] for i in v["items"]]])) for t in tokens)][:int(limite)]
+            ventas = [v for v in ventas if venta_coincide(q, v)][:int(limite)]
         return ventas
 
     def rapido_resumen(self, periodo: str = "dia", ref: str | None = None):
@@ -2182,8 +2237,9 @@ class Api:
     def listar_recordatorios(self, q: str = ""):
         with conectar() as con:
             return filas(con.execute(
-                """SELECT * FROM recordatorios WHERE resuelto=0 AND (texto LIKE ? OR nota LIKE ?)
-                   ORDER BY id DESC""", (f"%{q or ''}%", f"%{q or ''}%")))
+                """SELECT * FROM recordatorios WHERE resuelto=0 ORDER BY id DESC""")) if not (q or "").strip() else [
+                r for r in filas(con.execute("SELECT * FROM recordatorios WHERE resuelto=0 ORDER BY id DESC"))
+                if coincidencia(normalizar(q).split(), r["nota"] or "", [r["texto"]])]
 
     def crear_recordatorio(self, texto: str, nota: str = ""):
         texto = (texto or "").strip()
