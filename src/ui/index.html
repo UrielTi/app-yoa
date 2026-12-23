@@ -272,6 +272,7 @@
       <h1>Reportes</h1>
       <div class="segmentado" id="periodos">
         <button data-p="dia" class="activo">Diario</button>
+        <button data-p="semana">Semanal</button>
         <button data-p="mes">Mensual</button>
         <button data-p="trimestre">Trimestral</button>
         <button data-p="anio">Anual</button>
@@ -281,7 +282,36 @@
     </header>
     <h2 class="etiqueta-periodo" id="etiqueta-periodo"></h2>
     <div class="tarjetas" id="rep-kpis"></div>
-    <div class="panel"><h2>Ventas en el periodo</h2><div id="grafico" class="viz-root"></div></div>
+
+    <!-- META DEL MES -->
+    <div class="panel rep-meta" id="rep-meta"></div>
+
+    <!-- ¿CUÁNDO SE VENDE MÁS? -->
+    <div class="panel">
+      <h2 class="con-accion"><span>Ventas en el periodo</span><span class="rep-pico" id="rep-pico"></span></h2>
+      <div id="grafico" class="viz-root"></div>
+      <div class="grid2 rep-cuando" id="rep-cuando">
+        <div><h3>¿A qué hora se vende más?</h3><div id="graf-horas" class="viz-root mini"></div><p class="meta" id="txt-horas"></p></div>
+        <div id="rep-dias-sem"><h3>¿Qué día de la semana se vende más? <span class="meta">(promedio por día)</span></h3><div id="graf-semana" class="viz-root mini"></div><p class="meta" id="txt-semana"></p></div>
+      </div>
+    </div>
+
+    <!-- TIPOS DE PRODUCTO -->
+    <div class="panel">
+      <h2>¿Qué tipos de producto venden más y dejan más margen?</h2>
+      <table class="tabla-tipos"><thead><tr><th>Tipo</th><th class="n">Unidades</th><th class="n">Vendido</th><th class="n">Ganancia</th><th class="n">Margen</th><th class="barra-celda">Parte de las ventas</th></tr></thead>
+        <tbody id="rep-tipos"></tbody></table>
+      <p class="meta">★ = los que más ganancia dejan con buen margen: tenlos siempre en stock y a la vista.</p>
+    </div>
+
+    <!-- QUÉ REPONER -->
+    <div class="panel">
+      <h2 class="con-accion"><span>Qué reponer para no quedarte sin stock</span><span class="sub-h2" id="rep-reponer-sub"></span></h2>
+      <table class="tabla-reponer"><thead><tr><th>Producto</th><th class="n">Se venden</th><th class="n">Stock</th><th class="n">Te alcanza</th><th class="n">Margen</th><th class="n">Pedir</th><th class="n">Inversión</th></tr></thead>
+        <tbody id="rep-reponer"></tbody></table>
+      <div id="rep-sin-inv"></div>
+    </div>
+
     <div class="grid2">
       <div class="panel"><h2>Productos más vendidos</h2>
         <table><thead><tr><th>Producto</th><th class="n">Unidades</th><th class="n">Total</th></tr></thead><tbody id="top"></tbody></table>
@@ -440,5 +470,6 @@
 <script src="app.js"></script>
 <script src="rapido.js"></script>
 <script src="apartados.js"></script>
+<script src="metricas.js"></script>
 </body>
 </html>

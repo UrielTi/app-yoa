@@ -4,6 +4,7 @@ Backend en Python + SQLite. La interfaz es HTML/CSS/JS servida dentro de una
 ventana nativa (pywebview usa el WebView2 de Edge que ya trae Windows 11).
 """
 import json
+import math
 import os
 import re
 import secrets
@@ -119,6 +120,10 @@ CREATE TABLE IF NOT EXISTS venta_items (
 );
 CREATE INDEX IF NOT EXISTS ix_ventas_fecha ON ventas(fecha);
 CREATE INDEX IF NOT EXISTS ix_items_venta ON venta_items(venta_id);
+CREATE TABLE IF NOT EXISTS metas (
+    mes    TEXT PRIMARY KEY,           -- «2026-12»
+    monto  REAL NOT NULL               -- cuánto se quiere facturar ese mes
+);
 CREATE TABLE IF NOT EXISTS recordatorios (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     texto       TEXT NOT NULL,
@@ -288,6 +293,13 @@ def rango_periodo(periodo: str, ref: str | None):
     if periodo == "dia":
         ini, fin = d, d + dt.timedelta(days=1)
         etiqueta, gran = d.strftime("%d/%m/%Y"), "hora"
+    elif periodo == "semana":   # de lunes a domingo
+        ini = d - dt.timedelta(days=d.weekday())
+        fin = ini + dt.timedelta(days=7)
+        u = fin - dt.timedelta(days=1)
+        etiqueta = (f"Semana del {ini.day} al {u.day} de {MESES[u.month - 1].lower()} {u.year}" if ini.month == u.month
+                    else f"Semana del {ini.day} de {MESES[ini.month - 1].lower()} al {u.day} de {MESES[u.month - 1].lower()} {u.year}")
+        gran = "dia"
     elif periodo == "mes":
         ini = d.replace(day=1)
         fin = (ini + dt.timedelta(days=32)).replace(day=1)
@@ -305,6 +317,8 @@ def rango_periodo(periodo: str, ref: str | None):
     return ini.isoformat(), fin.isoformat(), etiqueta, gran
 
 
+DIAS_SEMANA = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
+META_INICIAL = 14_000_000   # meta mensual de facturación si todavía no se ha puesto otra
 MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio",
          "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"]
 
@@ -897,7 +911,7 @@ class Api:
     # ---------- reportes
     def resumen(self, periodo: str = "dia", ref: str | None = None):
         desde, hasta, etiqueta, gran = rango_periodo(periodo, ref)
-        fmt = {"hora": "%H", "dia": "%d", "mes": "%m"}[gran]
+        fmt = {"hora": "%H", "dia": "%Y-%m-%d", "mes": "%m"}[gran]
         with conectar() as con:
             tot = dict(con.execute(
                 """SELECT COUNT(*) AS ventas, COALESCE(SUM(total),0) AS total, COALESCE(SUM(costo),0) AS costo,
@@ -923,9 +937,10 @@ class Api:
             claves = [f"{h:02d}" for h in range(24)]
             etiquetas = [f"{h}h" for h in range(24)]
         elif gran == "dia":
-            n = (dt.date.fromisoformat(hasta) - dt.date.fromisoformat(desde)).days
-            claves = [f"{d:02d}" for d in range(1, n + 1)]
-            etiquetas = [str(d) for d in range(1, n + 1)]
+            d0 = dt.date.fromisoformat(desde)
+            dias = [d0 + dt.timedelta(days=i) for i in range((dt.date.fromisoformat(hasta) - d0).days)]
+            claves = [d.isoformat() for d in dias]
+            etiquetas = ([f"{DIAS_SEMANA[d.weekday()][:3]} {d.day}" for d in dias] if periodo == "semana" else [str(d.day) for d in dias])
         else:
             m0 = int(desde[5:7])
             cant = 3 if periodo == "trimestre" else 12
@@ -937,6 +952,272 @@ class Api:
         tot["ticket"] = round(tot["total"] / tot["ventas"], 2) if tot["ventas"] else 0
         return {"periodo": periodo, "etiqueta": etiqueta, "desde": desde, "hasta": hasta,
                 "totales": tot, "serie": serie, "top": top, "por_metodo": por_metodo}
+
+    # ================================================================ MÉTRICAS, META Y SUGERENCIAS
+    def _ventas_todas(self, desde, hasta):
+        """Ventas del inventario + las de Rápido que aún no se pasan (también son plata que entró).
+        Las de Rápido no tienen costo todavía: cuentan para la meta, no para el margen."""
+        with conectar() as con:
+            out = [{**r, "origen": "principal"} for r in filas(con.execute(
+                "SELECT id, fecha, total, costo FROM ventas WHERE anulada = 0 AND fecha >= ? AND fecha < ?", (desde, hasta)))]
+        with conectar_rapido() as rc:
+            out += [{**r, "costo": None, "origen": "rapido"} for r in filas(rc.execute(
+                "SELECT id, fecha, total FROM ventas WHERE anulada = 0 AND principal_id IS NULL AND fecha >= ? AND fecha < ?",
+                (desde, hasta)))]
+        return out
+
+    def _pesos_semana(self, hasta: dt.date):
+        """Qué parte de las ventas cae en cada día de la semana (8 semanas antes de `hasta`).
+        Con poca historia todos los días pesan igual."""
+        desde = hasta - dt.timedelta(days=56)
+        tot = [0.0] * 7
+        dias_con = set()
+        for v in self._ventas_todas(desde.isoformat(), hasta.isoformat()):
+            d = dt.date.fromisoformat(v["fecha"][:10])
+            tot[d.weekday()] += v["total"]
+            dias_con.add(d)
+        if len(dias_con) < 10 or not sum(tot):
+            return [1 / 7] * 7, False
+        # cada día de la semana aparece 8 veces en 56 días: el total ya es comparable
+        suav = [t + sum(tot) * 0.02 for t in tot]   # que ningún día quede en cero por un día malo
+        return [t / sum(suav) for t in suav], True
+
+    def metricas(self, periodo: str = "mes", ref: str | None = None):
+        """Cuándo se vende más en el periodo: por hora del día y por día de la semana, el pico y los tipos de producto."""
+        desde, hasta, etiqueta, gran = rango_periodo(periodo, ref)
+        ventas = self._ventas_todas(desde, hasta)
+        horas = [{"h": h, "total": 0.0, "ventas": 0} for h in range(24)]
+        semana = [{"dia": DIAS_SEMANA[i], "total": 0.0, "ventas": 0, "fechas": set()} for i in range(7)]
+        por_fecha = {}
+        for v in ventas:
+            h = int(v["fecha"][11:13] or 0)
+            horas[h]["total"] += v["total"]; horas[h]["ventas"] += 1
+            d = dt.date.fromisoformat(v["fecha"][:10])
+            semana[d.weekday()]["total"] += v["total"]; semana[d.weekday()]["ventas"] += 1
+            por_fecha[d] = por_fecha.get(d, 0) + v["total"]
+        # cuántas veces aparece cada día de la semana en el periodo (hasta hoy): para el promedio
+        d0, d1 = dt.date.fromisoformat(desde), min(dt.date.fromisoformat(hasta), dt.date.today() + dt.timedelta(days=1))
+        veces = [0] * 7
+        for i in range(max((d1 - d0).days, 0)):
+            veces[(d0 + dt.timedelta(days=i)).weekday()] += 1
+        for i, s_ in enumerate(semana):
+            s_.pop("fechas")
+            s_["total"] = round(s_["total"], 2)
+            s_["promedio"] = round(s_["total"] / veces[i], 2) if veces[i] else 0
+        for h in horas:
+            h["total"] = round(h["total"], 2)
+        total = sum(v["total"] for v in ventas)
+        con_ventas = [h for h in horas if h["total"] > 0]
+        # franja de 2 horas seguidas con más ventas
+        franja = max(range(23), key=lambda h: horas[h]["total"] + horas[h + 1]["total"]) if con_ventas else None
+        mejor_dia = max(por_fecha.items(), key=lambda x: x[1]) if por_fecha else None
+        return {
+            "etiqueta": etiqueta, "desde": desde, "hasta": hasta, "total": round(total, 2), "ventas": len(ventas),
+            "horas": horas, "semana": semana,
+            "franja": {"desde": franja, "hasta": franja + 2,
+                       "total": round(horas[franja]["total"] + horas[franja + 1]["total"], 2)} if franja is not None else None,
+            "mejor_dia": {"fecha": mejor_dia[0].isoformat(), "dia": DIAS_SEMANA[mejor_dia[0].weekday()],
+                          "total": round(mejor_dia[1], 2)} if mejor_dia else None,
+            "tipos": self._tipos_vendidos(desde, hasta),
+        }
+
+    def _tipos_vendidos(self, desde, hasta):
+        """Qué tipos de producto se venden más y cuáles dejan más margen (ventas del inventario)."""
+        with conectar() as con:
+            tipo_de = {p["id"]: p["tipo"] or "Sin tipo" for p in self._productos_con_refs(con, "1=1")}
+            items = filas(con.execute(
+                """SELECT i.producto_id, i.cantidad, i.subtotal, i.costo_unit, v.total AS v_total, v.descuento AS v_desc
+                   FROM venta_items i JOIN ventas v ON v.id = i.venta_id
+                   WHERE v.anulada = 0 AND v.fecha >= ? AND v.fecha < ?""", (desde, hasta)))
+        tipos = {}
+        for i in items:
+            # el descuento de la venta se reparte entre sus productos
+            bruto = i["v_total"] + (i["v_desc"] or 0)
+            neto = i["subtotal"] * (i["v_total"] / bruto) if bruto else i["subtotal"]
+            t = tipos.setdefault(tipo_de.get(i["producto_id"], "Sin tipo"), {"unidades": 0, "total": 0.0, "costo": 0.0})
+            t["unidades"] += i["cantidad"]; t["total"] += neto; t["costo"] += (i["costo_unit"] or 0) * i["cantidad"]
+        total = sum(t["total"] for t in tipos.values()) or 1
+        out = []
+        for nombre, t in tipos.items():
+            g = t["total"] - t["costo"]
+            out.append({"tipo": nombre, "unidades": t["unidades"], "total": round(t["total"], 2), "ganancia": round(g, 2),
+                        "margen": round(g / t["total"] * 100, 1) if t["total"] else 0, "participacion": round(t["total"] / total * 100, 1)})
+        out.sort(key=lambda t: t["ganancia"], reverse=True)
+        if out:   # «estrella»: de los que más ganancia dejan y con margen igual o mayor al promedio
+            margen_prom = sum(t["ganancia"] for t in out) / total * 100
+            for k, t in enumerate(out):
+                t["estrella"] = k < max(1, len(out) // 2) and t["margen"] >= margen_prom
+        return out
+
+    def guardar_meta(self, mes: str, monto):
+        try:
+            dt.date.fromisoformat(f"{mes}-01")
+            monto = round(float(monto), 2)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "Revisa el mes y el monto de la meta"}
+        if monto <= 0:
+            return {"ok": False, "error": "La meta debe ser mayor que 0"}
+        with conectar() as con:
+            con.execute("INSERT INTO metas (mes, monto) VALUES (?, ?) ON CONFLICT(mes) DO UPDATE SET monto = excluded.monto", (mes, monto))
+        return {"ok": True}
+
+    def _meta_de(self, mes):
+        """La meta del mes; si no se puso, la del último mes que tenga (o la inicial)."""
+        with conectar() as con:
+            r = con.execute("SELECT monto, mes FROM metas WHERE mes <= ? ORDER BY mes DESC LIMIT 1", (mes,)).fetchone()
+        return (r["monto"], r["mes"] == mes) if r else (META_INICIAL, False)
+
+    def meta_mes(self, ref: str | None = None):
+        """Seguimiento de la meta del mes: cuánto va, cuánto falta, el plan por semana y por día, y consejos."""
+        d = dt.date.fromisoformat(ref) if ref else dt.date.today()
+        ini = d.replace(day=1)
+        fin = (ini + dt.timedelta(days=32)).replace(day=1)
+        mes = ini.strftime("%Y-%m")
+        meta, propia = self._meta_de(mes)
+        hoy = dt.date.today()
+        ventas = self._ventas_todas(ini.isoformat(), fin.isoformat())
+        dias_mes = (fin - ini).days
+        dias = [ini + dt.timedelta(days=i) for i in range(dias_mes)]
+        pesos, con_historia = self._pesos_semana(min(hoy, fin))
+        plan = {x: meta * pesos[x.weekday()] / sum(pesos[y.weekday()] for y in dias) for x in dias}
+        por_dia = {x: {"total": 0.0, "principal": 0.0, "costo": 0.0, "ventas": 0} for x in dias}
+        for v in ventas:
+            x = por_dia[dt.date.fromisoformat(v["fecha"][:10])]
+            x["total"] += v["total"]; x["ventas"] += 1
+            if v["origen"] == "principal":
+                x["principal"] += v["total"]; x["costo"] += v["costo"] or 0
+        vendido = sum(x["total"] for x in por_dia.values())
+        rapido = vendido - sum(x["principal"] for x in por_dia.values())
+        principal = vendido - rapido
+        ganancia = principal - sum(x["costo"] for x in por_dia.values())
+        n_ventas = sum(x["ventas"] for x in por_dia.values())
+        estado = "pasado" if fin <= hoy else "futuro" if ini > hoy else "actual"
+        transcurridos = [x for x in dias if x <= hoy]
+        restantes = [x for x in dias if x >= hoy] if estado == "actual" else (dias if estado == "futuro" else [])
+        esperado = sum(plan[x] for x in transcurridos)   # donde deberías ir hoy según el plan
+        frac = esperado / meta if meta else 0
+        proyeccion = vendido / frac if frac > 0 else 0
+        falta = max(meta - vendido, 0)
+        peso_rest = sum(pesos[x.weekday()] for x in restantes)
+        ajustado = {x: falta * pesos[x.weekday()] / peso_rest for x in restantes} if peso_rest else {}
+        ticket = vendido / n_ventas if n_ventas else 0
+        # semanas del mes (lunes a domingo, cortadas al mes)
+        semanas, actual = [], []
+        for x in dias:
+            actual.append(x)
+            if x.weekday() == 6 or x == dias[-1]:
+                tot = sum(por_dia[y]["total"] for y in actual)
+                pri = sum(por_dia[y]["principal"] for y in actual)
+                cos = sum(por_dia[y]["costo"] for y in actual)
+                semanas.append({
+                    "n": len(semanas) + 1, "desde": actual[0].isoformat(), "hasta": actual[-1].isoformat(),
+                    "meta": round(sum(plan[y] for y in actual), 2), "vendido": round(tot, 2),
+                    "ganancia": round(pri - cos, 2), "margen": round((pri - cos) / pri * 100, 1) if pri else None,
+                    "ventas": sum(por_dia[y]["ventas"] for y in actual),
+                    "estado": "pasada" if actual[-1] < hoy else "futura" if actual[0] > hoy else "actual",
+                    "falta_ajustada": round(sum(ajustado.get(y, 0) for y in actual), 2),
+                })
+                actual = []
+        res = {
+            "mes": mes, "etiqueta": f"{MESES[ini.month - 1]} {ini.year}", "meta": meta, "meta_propia": propia,
+            "estado": estado, "vendido": round(vendido, 2), "rapido": round(rapido, 2), "ganancia": round(ganancia, 2),
+            "margen": round(ganancia / principal * 100, 1) if principal else None, "ventas": n_ventas, "ticket": round(ticket, 2),
+            "avance": round(vendido / meta * 100, 1) if meta else 0, "esperado": round(esperado, 2),
+            "proyeccion": round(proyeccion, 2), "falta": round(falta, 2),
+            "dias_mes": dias_mes, "dias_restantes": len(restantes),
+            "por_dia_necesario": round(falta / len(restantes), 2) if restantes else 0,
+            "promedio_dia": round(vendido / len(transcurridos), 2) if transcurridos and estado != "futuro" else 0,
+            "meta_hoy": round(ajustado.get(hoy, 0), 2),
+            "con_historia": con_historia, "pesos": [round(w * 100, 1) for w in pesos],
+            "dias": [{"fecha": x.isoformat(), "plan": round(plan[x], 2), "vendido": round(por_dia[x]["total"], 2),
+                      "ajustado": round(ajustado.get(x, 0), 2)} for x in dias],
+            "semanas": semanas,
+        }
+        res["consejos"] = self._consejos(res, pesos)
+        return res
+
+    def _consejos(self, m, pesos):
+        """Ideas concretas para llegar a la meta, en palabras simples."""
+        out = []
+        dinero = lambda n: "$" + f"{n:,.0f}".replace(",", ".")
+        if m["estado"] == "pasado":
+            out.append({"t": "Resultado", "d": (f"Se cumplió la meta: {dinero(m['vendido'])} de {dinero(m['meta'])}." if m["vendido"] >= m["meta"]
+                        else f"Faltaron {dinero(m['falta'])} para la meta ({m['avance']}%).")})
+        elif m["falta"] <= 0:
+            out.append({"t": "Meta cumplida", "d": f"Ya vendiste {dinero(m['vendido'])}. Todo lo que venga es extra."})
+        else:
+            if m["estado"] == "actual" and m["esperado"] > 0:
+                dif = m["vendido"] - m["esperado"]
+                out.append({"t": "Vas adelantado" if dif >= 0 else "Vas atrasado",
+                            "d": (f"Según el plan deberías llevar {dinero(m['esperado'])} y llevas {dinero(m['vendido'])} "
+                                  f"({'+' if dif >= 0 else '−'}{dinero(abs(dif))}). Al ritmo de hoy cerrarías el mes en {dinero(m['proyeccion'])}.")})
+            out.append({"t": "Cuánto vender", "d": f"Faltan {dinero(m['falta'])} en {m['dias_restantes']} días: unos {dinero(m['por_dia_necesario'])} por día"
+                        + (f" (hoy vendes en promedio {dinero(m['promedio_dia'])})." if m["promedio_dia"] else ".")})
+            if m["ticket"] > 0 and m["dias_restantes"]:
+                n = m["falta"] / m["ticket"]
+                out.append({"t": "En ventas", "d": f"Con tu venta promedio de {dinero(m['ticket'])} son unas {round(n)} ventas más "
+                            f"(≈ {max(1, round(n / m['dias_restantes']))} por día). Ofrecer un vidrio o un estuche con cada venta sube ese promedio."})
+        if m["con_historia"]:
+            orden = sorted(range(7), key=lambda i: pesos[i], reverse=True)
+            pl_ = lambda i: DIAS_SEMANA[i].lower() + ("" if DIAS_SEMANA[i].endswith("s") else "s")   # sábados, lunes
+            fuertes = [pl_(i) for i in orden[:2]]
+            out.append({"t": "Días fuertes", "d": f"Los {fuertes[0]} y {fuertes[1]} se vende más ({round((pesos[orden[0]] + pesos[orden[1]]) * 100)}% de la semana): "
+                        f"ten todo el stock y el personal listos esos días. Los {pl_(orden[-1])} se vende menos: buen día para promociones."})
+        if m["margen"] is not None and m["margen"] < 45:
+            out.append({"t": "Margen", "d": f"El margen del mes va en {m['margen']}%: revisa los descuentos y empuja los tipos con mejor margen (tabla de abajo)."})
+        if m["rapido"] > 0:
+            out.append({"t": "Rápido", "d": f"{dinero(m['rapido'])} vendidos en Rápido cuentan para la meta, pero no para el margen hasta pasarlos al inventario."})
+        return out
+
+    def sugerencias_stock(self, ref: str | None = None, dias: int = 30):
+        """Qué reponer para no quedarse sin lo que más se vende (según los últimos `dias`) y alcanzar la meta."""
+        d = dt.date.fromisoformat(ref) if ref else dt.date.today()
+        hasta = d + dt.timedelta(days=1)
+        desde = hasta - dt.timedelta(days=dias)
+        with conectar() as con:
+            prods = {p["id"]: p for p in self._productos_con_refs(con, "p.activo = 1")}
+            vend = {r[0]: r[1] for r in con.execute(
+                """SELECT i.producto_id, SUM(i.cantidad) FROM venta_items i JOIN ventas v ON v.id = i.venta_id
+                   WHERE v.anulada = 0 AND v.fecha >= ? AND v.fecha < ? GROUP BY i.producto_id""", (desde.isoformat(), hasta.isoformat()))}
+        with conectar_rapido() as rc:   # lo que se vende en Rápido sin estar en el inventario
+            enlazados = {r[0]: r[1] for r in rc.execute("SELECT id, principal_id FROM productos WHERE principal_id IS NOT NULL")}
+            rap = filas(rc.execute(
+                """SELECT i.origen, i.producto_id, i.nombre, SUM(i.cantidad) AS u, SUM(i.subtotal) AS total
+                   FROM venta_items i JOIN ventas v ON v.id = i.venta_id
+                   WHERE v.anulada = 0 AND v.principal_id IS NULL AND v.fecha >= ? AND v.fecha < ?
+                   GROUP BY i.origen, i.producto_id""", (desde.isoformat(), hasta.isoformat())))
+        sin_inventario = []
+        for r in rap:
+            pid = r["producto_id"] if r["origen"] == "principal" else enlazados.get(r["producto_id"])
+            if pid:
+                vend[pid] = vend.get(pid, 0) + r["u"]
+            else:
+                sin_inventario.append({"nombre": r["nombre"], "unidades": r["u"], "total": round(r["total"], 2)})
+        sin_inventario.sort(key=lambda x: x["unidades"], reverse=True)
+        meta = self.meta_mes(d.isoformat())
+        # si al ritmo actual no se llega a la meta, hay que tener más mercancía en la misma proporción
+        factor = 1.0
+        if meta["estado"] == "actual" and meta["proyeccion"] > 0 and meta["proyeccion"] < meta["meta"]:
+            factor = min(meta["meta"] / meta["proyeccion"], 2.0)
+        out = []
+        for pid, u in vend.items():
+            p = prods.get(pid)
+            if not p or u <= 0:
+                continue
+            dias_vida = max(7, min(dias, (d - dt.date.fromisoformat(p["creado"][:10])).days + 1))
+            por_dia = u / dias_vida
+            cubre = p["stock"] / por_dia if por_dia else None
+            objetivo = math.ceil(por_dia * 30 * factor)   # stock para un mes
+            margen = (p["precio"] - p["costo"]) / p["precio"] * 100 if p["precio"] else 0
+            out.append({"id": pid, "nombre": p["nombre_completo"], "tipo": p["tipo"], "vendidas": u,
+                        "por_semana": round(por_dia * 7, 1), "stock": p["stock"],
+                        "dias_cubre": round(cubre, 1) if cubre is not None else None, "objetivo": objetivo,
+                        "pedir": max(0, objetivo - p["stock"]), "costo": p["costo"], "margen": round(margen, 1),
+                        "inversion": round(max(0, objetivo - p["stock"]) * p["costo"], 2),
+                        "urgente": cubre is not None and cubre < 7})
+        out.sort(key=lambda x: (not x["urgente"], -x["pedir"] * x["margen"]))
+        return {"dias": dias, "factor": round(factor, 2), "productos": out, "sin_inventario": sin_inventario[:10],
+                "inversion": round(sum(x["inversion"] for x in out), 2)}
 
     # ---------- historial de registros (productos nuevos, reposiciones y ajustes de stock)
     def historial_registros(self, periodo: str = "mes", ref: str | None = None, q: str = ""):
@@ -1923,7 +2204,7 @@ class Api:
         r = self.resumen(periodo, ref)
         t = r["totales"]
         VAULT_REPORTES.mkdir(parents=True, exist_ok=True)
-        nombre = {"dia": "Diario", "mes": "Mensual", "trimestre": "Trimestral", "anio": "Anual"}[periodo]
+        nombre = {"dia": "Diario", "semana": "Semanal", "mes": "Mensual", "trimestre": "Trimestral", "anio": "Anual"}[periodo]
         archivo = VAULT_REPORTES / f"{r['desde']} {nombre}.md"
         top = "\n".join(f"| {p['nombre']} | {p['unidades']} | {p['total']:,.2f} |" for p in r["top"]) or "| — | — | — |"
         metodos = "\n".join(f"| {m['metodo']} | {m['ventas']} | ${m['total']:,.2f} |" for m in r["por_metodo"]) or "| — | — | — |"

@@ -818,6 +818,68 @@ class TestUnificar(Base):
         self.assertFalse(self.api.unificar_rapido(r["id"], [1])["ok"])
 
 
+class TestMetricas(Base):
+    def setUp(self):
+        super().setUp()
+        self.vid = self.producto(tipo="Vidrio", refs=("A15",), costo=3000, precio=15000, stock=50)
+        self.est = self.producto(tipo="Estuche", refs=("A15",), costo=12000, precio=20000, stock=50)
+
+    def vender_en(self, iso, pid, cant=1, metodo="Efectivo"):
+        with self.en_fecha(iso):
+            r = self.api.registrar_venta([{"id": pid, "cantidad": cant}], "", metodo, 0)
+        self.assertTrue(r["ok"], r)
+
+    def test_semana_y_horas_pico(self):
+        self.vender_en("2026-12-19T16:10:00", self.vid, 2)   # sábado
+        self.vender_en("2026-12-19T17:30:00", self.est)
+        self.vender_en("2026-12-15T10:00:00", self.vid)      # martes
+        r = self.api.resumen("semana", "2026-12-16")
+        self.assertEqual(r["etiqueta"], "Semana del 14 al 20 de diciembre 2026")
+        self.assertEqual([d["k"] for d in r["serie"]][:2], ["Lun 14", "Mar 15"])
+        self.assertEqual(r["serie"][5]["v"], 50000)
+        m = self.api.metricas("semana", "2026-12-16")
+        self.assertEqual((m["franja"]["desde"], m["franja"]["total"]), (16, 50000))
+        self.assertEqual((m["mejor_dia"]["dia"], m["semana"][5]["total"]), ("Sábado", 50000))
+        tipos = {t["tipo"]: t for t in m["tipos"]}
+        self.assertEqual((tipos["Vidrio"]["unidades"], tipos["Vidrio"]["ganancia"], tipos["Vidrio"]["margen"]), (3, 36000, 80.0))
+        self.assertTrue(tipos["Vidrio"]["estrella"])
+        self.assertFalse(tipos["Estuche"]["estrella"], "vende pero deja poco margen")
+
+    def test_meta_mensual_y_plan(self):
+        hoy = app.dt.date.today()
+        mes = hoy.strftime("%Y-%m")
+        m = self.api.meta_mes()
+        self.assertEqual((m["meta"], m["meta_propia"]), (14_000_000, False), "la meta inicial es 14 millones")
+        self.assertTrue(self.api.guardar_meta(mes, 10_000_000)["ok"])
+        self.assertFalse(self.api.guardar_meta(mes, 0)["ok"])
+        self.vender_en(hoy.isoformat() + "T11:00:00", self.vid, 10)   # 150.000
+        rid = self.api.rapido_guardar_producto({"nombre": "cable lightning", "precio": 50000})["id"]
+        self.api.rapido_registrar_venta([{"origen": "rapido", "id": rid, "precio": 50000}], "Nequi")
+        m = self.api.meta_mes()
+        self.assertEqual((m["meta"], m["vendido"], m["rapido"], m["ganancia"]), (10_000_000, 200000, 50000, 120000))
+        self.assertEqual(m["margen"], 80.0, "el margen solo con lo que tiene costo")
+        self.assertEqual(m["falta"], 9_800_000)
+        self.assertAlmostEqual(sum(d["plan"] for d in m["dias"]), 10_000_000, delta=1)
+        self.assertAlmostEqual(sum(s["meta"] for s in m["semanas"]), 10_000_000, delta=1)
+        self.assertAlmostEqual(sum(d["ajustado"] for d in m["dias"]), 9_800_000, delta=1)
+        self.assertEqual(m["dias_restantes"], m["dias_mes"] - hoy.day + 1)
+        self.assertTrue(any(c["t"] == "Cuánto vender" for c in m["consejos"]))
+        siguiente = (hoy.replace(day=1) + app.dt.timedelta(days=32)).replace(day=1).isoformat()
+        self.assertEqual(self.api.meta_mes(siguiente)["meta"], 10_000_000, "un mes sin meta usa la última que se puso")
+
+    def test_sugerencias_de_stock(self):
+        hoy = app.dt.date.today().isoformat()
+        self.vender_en(hoy + "T12:00:00", self.vid, 46)   # quedan 4: se acaba ya
+        rid = self.api.rapido_guardar_producto({"nombre": "audifonos bluetooth", "precio": 40000})["id"]
+        self.api.rapido_registrar_venta([{"origen": "rapido", "id": rid, "precio": 40000, "cantidad": 3}], "Efectivo")
+        s = self.api.sugerencias_stock()
+        v = next(p for p in s["productos"] if p["id"] == self.vid)
+        self.assertTrue(v["urgente"])
+        self.assertGreater(v["pedir"], 0)
+        self.assertEqual(s["productos"][0]["id"], self.vid, "lo urgente va primero")
+        self.assertEqual(s["sin_inventario"][0]["nombre"], "Audífonos Bluetooth")
+
+
 class TestActualizador(unittest.TestCase):
     def test_comparar_versiones(self):
         self.assertGreater(app._version_tuple("v1.2.1"), app._version_tuple("1.2.0"))

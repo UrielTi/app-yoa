@@ -721,67 +721,7 @@ async function cobrar() {
 }
 
 // ------------------------------------------------------------------ REPORTES
-async function pintarReportes() {
-  const r = await api.resumen(estado.periodo, estado.fechaRef);
-  const t = r.totales;
-  $("#etiqueta-periodo").textContent = r.etiqueta;
-  const k = (titulo, v, d = "") => `<div class="tarjeta"><div class="t">${titulo}</div><div class="v">${v}</div>${d ? `<div class="d">${d}</div>` : ""}</div>`;
-  const margen = t.total ? Math.round((t.ganancia / t.total) * 100) : 0;
-  $("#rep-kpis").innerHTML =
-    k("Total vendido", dinero(t.total)) +
-    k("Ganancia bruta", dinero(t.ganancia), `margen ${margen}%`) +
-    k("Ventas", t.ventas) + k("Unidades", t.unidades) + k("Ticket promedio", dinero(t.ticket)) +
-    (t.descuentos ? k("Descuentos dados", dinero(t.descuentos)) : "");
-  $("#top").innerHTML = r.top.length
-    ? r.top.map((p) => `<tr><td>${esc(p.nombre)}</td><td class="n">${p.unidades}</td><td class="n">${dinero(p.total)}</td></tr>`).join("")
-    : `<tr><td colspan="3" class="vacio">Sin ventas en este periodo</td></tr>`;
-  $("#por-metodo").innerHTML = r.por_metodo.length
-    ? r.por_metodo.map((m) => `<tr><td>${esc(m.metodo)}</td><td class="n">${m.ventas}</td><td class="n">${dinero(m.total)}</td></tr>`).join("")
-    : `<tr><td colspan="3" class="vacio">Sin ventas en este periodo</td></tr>`;
-  grafico(r.serie);
-}
-
-/* Gráfico de barras en SVG: una sola serie, barras finas con punta redondeada,
- * grilla tenue y tooltip al pasar el mouse. */
-function grafico(serie) {
-  const cont = $("#grafico");
-  const W = cont.clientWidth || 800, H = 240, mL = 56, mB = 22, mT = 8;
-  const max = Math.max(...serie.map((d) => d.v), 0);
-  const tope = max > 0 ? niceMax(max) : 1;
-  const ancho = (W - mL) / serie.length;
-  const bw = Math.max(3, Math.min(28, ancho * 0.6));
-  const y = (v) => mT + (H - mT - mB) * (1 - v / tope);
-  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Ventas por intervalo">`;
-  for (let i = 0; i <= 4; i++) {
-    const v = (tope / 4) * i, yy = y(v);
-    svg += `<line class="grid" x1="${mL}" x2="${W}" y1="${yy}" y2="${yy}"/><text class="eje" x="${mL - 8}" y="${yy + 4}" text-anchor="end">${abreviar(v)}</text>`;
-  }
-  const cadaN = Math.ceil(serie.length / 16);
-  serie.forEach((d, i) => {
-    const cx = mL + ancho * i + ancho / 2, h = H - mB - y(d.v);
-    if (d.v > 0) {
-      const r = Math.min(4, bw / 2, h), x0 = cx - bw / 2, yb = H - mB, yt = yb - h;
-      svg += `<path class="barra" data-i="${i}" d="M${x0},${yb}V${yt + r}Q${x0},${yt} ${x0 + r},${yt}H${x0 + bw - r}Q${x0 + bw},${yt} ${x0 + bw},${yt + r}V${yb}Z"/>`;
-    }
-    svg += `<rect class="hit" data-i="${i}" x="${mL + ancho * i}" y="${mT}" width="${ancho}" height="${H - mT - mB}" fill="transparent"/>`;
-    if (i % cadaN === 0) svg += `<text class="eje" x="${cx}" y="${H - 6}" text-anchor="middle">${d.k}</text>`;
-  });
-  svg += `</svg><div class="tooltip" hidden></div>`;
-  cont.innerHTML = svg;
-  const tip = cont.querySelector(".tooltip");
-  cont.querySelectorAll(".hit").forEach((el) => {
-    el.addEventListener("mouseenter", () => {
-      const i = +el.dataset.i, d = serie[i];
-      cont.querySelectorAll(".barra").forEach((b) => b.classList.toggle("hov", +b.dataset.i === i));
-      tip.hidden = false;
-      tip.textContent = `${d.k}: ${dinero(d.v)}`;
-      const sx = cont.clientWidth / W;
-      tip.style.left = (mL + ancho * i + ancho / 2) * sx + "px";
-      tip.style.top = y(d.v) * (cont.querySelector("svg").clientHeight / H) + "px";
-    });
-    el.addEventListener("mouseleave", () => { tip.hidden = true; cont.querySelectorAll(".barra").forEach((b) => b.classList.remove("hov")); });
-  });
-}
+// Reportes (gráficos, meta del mes y sugerencias): metricas.js
 const niceMax = (m) => { const p = 10 ** Math.floor(Math.log10(m)); return Math.ceil(m / p) * p; };
 const abreviar = (v) => v >= 1e6 ? (v / 1e6).toFixed(1).replace(/\.0$/, "") + "M" : v >= 1e3 ? (v / 1e3).toFixed(1).replace(/\.0$/, "") + "k" : Math.round(v);
 
