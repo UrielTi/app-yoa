@@ -20,9 +20,7 @@ async function pintarRapido() {
   $$("#r-tabs button").forEach((b) => b.classList.toggle("activo", b.dataset.t === R.tab));
   $$(".r-tab").forEach((t) => t.classList.toggle("activa", t.id === "rt-" + R.tab));
   const p = await api.pendientes_rapido();
-  $("#r-pend").hidden = !(p.productos || p.ventas);
-  $("#r-pend").innerHTML = `${ico("arrow-down-to-line")}<span>Por pasar al inventario principal: <b>${pl(p.productos, "producto")}</b> y <b>${pl(p.ventas, "venta")}</b>.
-    Hazlo desde <a href="#" data-ir="inventario">Inventario</a> o <a href="#" data-ir="ventas">Ventas</a> → <b>Extraer de Rápido</b>.</span>`;
+  rPintarPendientes(p);
   rUbicarVenta();
   await { inicio: rInicio, inventario: rInventario, registro: rRegistro, metricas: rMetricas }[R.tab]();
 }
@@ -62,6 +60,34 @@ function rSalirPasado() {
   R.carritos.pasado = R.carrito = [];
   R.pasado = null;
   pintarRapido();
+}
+
+/* Recordatorio: hay registros rápidos listos para pasar al inventario principal.
+ * Se puede ocultar; vuelve a abrirse solo cuando aparecen registros nuevos. */
+function rPintarPendientes(p) {
+  const caja = $("#r-pend"), n = p.productos + p.ventas;
+  R.pend = p;
+  caja.hidden = !n;
+  if (!n) return;
+  const oculto = +(localStorage.getItem("r-pend-oculto") ?? -1);
+  const plegado = oculto >= n;   // ocultado con estos mismos (o más) pendientes
+  if (oculto > n) localStorage.setItem("r-pend-oculto", n);   // ya se pasaron algunos: recordar la cifra nueva
+  const detalle = [p.productos ? pl(p.productos, "producto") : "", p.ventas ? pl(p.ventas, "venta") : ""].filter(Boolean).join(" · ");
+  caja.classList.toggle("plegado", plegado);
+  caja.innerHTML = plegado
+    ? `<button class="r-pend-mini" data-pend="abrir" title="Mostrar el recordatorio">${ico("check")} ${detalle} listos para pasar ${ico("chevron-down")}</button>`
+    : `<button class="r-pend-ir" data-pend="ir" title="Abrir Inventario para pasarlos">
+         <span class="r-pend-check">${ico("check")}</span>
+         <span class="r-pend-txt"><b>Los registros rápidos nuevos están listos para pasar al inventario principal</b>
+           <span>${detalle} · toca aquí para pasarlos</span></span>
+         <span class="r-pend-flecha">Pasar al inventario ${ico("arrow-right")}</span></button>
+       <button class="r-pend-x" data-pend="ocultar" title="Ocultar este recordatorio">${ico("x")}</button>`;
+}
+
+async function rIrAPasar() {
+  const p = R.pend || (await api.pendientes_rapido());
+  if (p.productos) { irA("inventario"); await abrirExtraerProductos(); }
+  else if (p.ventas) { irA("ventas"); await abrirExtraerVentas(); }
 }
 
 function rTab(t) {
@@ -606,7 +632,14 @@ async function confirmarExtraerVentas() {
 /* ---------------------------------------------------------------- eventos */
 function enlazarRapido() {
   $("#r-tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-t]"); if (b) rTab(b.dataset.t); });
-  $("#r-pend").addEventListener("click", (e) => { const a = e.target.closest("[data-ir]"); if (a) { e.preventDefault(); irA(a.dataset.ir); } });
+  $("#r-pend").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pend]");
+    if (!b || !R.pend) return;
+    if (b.dataset.pend === "ir") return rIrAPasar();
+    if (b.dataset.pend === "ocultar") localStorage.setItem("r-pend-oculto", R.pend.productos + R.pend.ventas);
+    if (b.dataset.pend === "abrir") localStorage.removeItem("r-pend-oculto");
+    rPintarPendientes(R.pend);
+  });
 
   // vender
   const bus = $("#r-buscar"), sug = $("#r-sug");

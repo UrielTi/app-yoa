@@ -402,10 +402,22 @@ img.thumb { cursor: zoom-in; }
 .r-barra { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; }
 .r-barra .buscar { max-width: 380px; margin-right: auto; }
 .r-barra input[type=date] { width: auto; }
-.r-pend { display: flex; gap: 8px; align-items: center; margin: 0 0 14px; padding: 9px 14px; border-radius: var(--radio);
-  border: 1px solid var(--aviso); background: color-mix(in srgb, var(--aviso) 10%, var(--superficie)); font-size: 13px; }
-.r-pend svg.ico { color: var(--aviso); flex: none; }
-.r-pend a { color: var(--acento); }
+.r-pend { display: flex; align-items: stretch; gap: 0; margin: 0 0 14px; border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ok) 45%, var(--borde)); background: color-mix(in srgb, var(--ok) 8%, var(--superficie)); overflow: hidden; }
+.r-pend[hidden] { display: none; }
+.r-pend button { border: 0; border-radius: 0; background: none; color: var(--texto); }
+.r-pend-ir { flex: 1; display: flex; align-items: center; gap: 12px; padding: 10px 14px; text-align: left; cursor: pointer; }
+.r-pend-ir:hover { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.r-pend-check { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; flex: none; background: var(--ok); color: #fff; }
+.r-pend-check svg.ico { width: 18px; height: 18px; }
+.r-pend-txt { display: grid; gap: 1px; flex: 1; min-width: 0; font-size: 14px; }
+.r-pend-txt > span { font-size: 12px; color: var(--texto-2); }
+.r-pend-flecha { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; color: var(--ok); white-space: nowrap; }
+.r-pend-x { padding: 0 14px; color: var(--texto-2) !important; border-left: 1px solid color-mix(in srgb, var(--ok) 30%, var(--borde)) !important; }
+.r-pend-x:hover { color: var(--texto) !important; background: var(--hover) !important; }
+.r-pend.plegado { width: fit-content; margin-left: auto; border-radius: 99px; }
+.r-pend-mini { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 12px; color: var(--ok) !important; font-weight: 600; }
+.r-pend-mini svg.ico { width: 14px; height: 14px; }
 .r-sug li.grupo { cursor: default; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--texto-2); padding: 8px 12px 3px; }
 .r-sug li.grupo:hover { background: none; }
 .r-sug li.grupo .meta { text-transform: none; letter-spacing: 0; }
