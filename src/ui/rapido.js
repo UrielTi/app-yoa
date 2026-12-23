@@ -326,8 +326,14 @@ async function rRegistrar(vender) {
   const escrito = $("#r-reg-nombre").value.trim(), precio = numero($("#r-reg-precio").value);
   if (!escrito) { $("#r-reg-nombre").focus(); return aviso("Escribe el nombre del producto", true); }
   if (!(precio > 0)) { $("#r-reg-precio").focus(); return aviso("Escribe el precio de venta", true); }
-  const r = await api.rapido_guardar_producto({ nombre: escrito, precio, literal: R.literal, fecha: rDia(), refs_extra: R.refsExtra });
+  const costo = $("#r-costo-campo").hidden ? "" : $("#r-reg-costo").value.trim();
+  if (costo && !(numero(costo) > 0)) { $("#r-reg-costo").focus(); return aviso("Revisa el precio proveedor (o quítalo, es opcional)", true); }
+  const mayor = costo && numero(costo) > precio;
+  if (mayor && !confirm(`El precio proveedor (${dinero(numero(costo))}) es mayor que el de venta (${dinero(precio)}): perderías plata.\n\n¿Guardarlo igual?`)) return $("#r-reg-costo").focus();
+  const r = await api.rapido_guardar_producto({ nombre: escrito, precio, literal: R.literal, fecha: rDia(), refs_extra: R.refsExtra,
+    costo: costo ? numero(costo) : "", costo_mayor: !!mayor });
   if (!r.ok) return aviso(r.error, true);
+  rCosto(false);
   const nombre = r.nombre || escrito;
   $("#r-reg-nombre").value = "";
   $("#r-reg-precio").value = "";
@@ -336,6 +342,20 @@ async function rRegistrar(vender) {
   rPrevia();
   if (vender) { rAgregar({ origen: "rapido", id: r.id, nombre, precio }); aviso(`«${nombre}» registrado y añadido al carrito`); }
   else { aviso(`«${nombre}» registrado en Rápido`); rBuscar(); $("#r-reg-nombre").focus(); }
+}
+
+/* Precio proveedor (opcional): un texto que al tocarlo muestra el campo. */
+function rCosto(si) {
+  $("#r-costo-campo").hidden = !si;
+  $("#r-costo-abrir").hidden = si;
+  if (si) $("#r-reg-costo").focus(); else $("#r-reg-costo").value = "";
+  rGanancia();
+}
+function rGanancia() {
+  const c = numero($("#r-reg-costo").value), v = numero($("#r-reg-precio").value), el = $("#r-costo-gan");
+  if (!(c > 0) || !(v > 0)) { el.textContent = ""; return; }
+  const g = v - c;
+  el.innerHTML = g > 0 ? `Ganas <b>${dinero(g)}</b> por unidad (${pct((g / v) * 100)})` : `<span class="mal">Pierdes ${dinero(-g)} por unidad</span>`;
 }
 
 /* Vista previa del corrector: cómo va a quedar, el tipo y las referencias que detectó. */
@@ -444,10 +464,12 @@ async function rInventario() {
 function rFormProducto(p = {}) {
   modal(p.id ? "Editar producto rápido" : "Nuevo producto rápido",
     campo("nombre", "Nombre *", p.nombre || "", "text", 'required autocomplete="off" placeholder="Ej.: Estuche iPhone 15 negro"') +
-    campo("precio", "Precio de venta *", p.precio || "", "number", 'required min="1" step="any"') +
+    `<div class="campos2">${campo("precio", "Precio de venta *", p.precio || "", "number", 'required min="1" step="any"')}${
+      campo("costo", "Precio proveedor (opcional)", p.costo || "", "number", 'min="1" step="any" placeholder="Lo que te costó"')}</div>` +
     `<label class="chk"><input type="checkbox" name="literal"> Guardar tal cual lo escribí (sin corregir)</label>
-     <p class="meta">Al guardar se corrige el nombre y se detectan el tipo y las referencias. En Rápido no se ponen costo, cantidad ni ubicación.</p>`,
-    (d) => api.rapido_guardar_producto({ id: p.id, nombre: d.nombre, precio: numero(d.precio), literal: !!d.literal }));
+     <p class="meta">Al guardar se corrige el nombre y se detectan el tipo y las referencias. La cantidad y la ubicación se ponen al pasarlo al inventario principal.</p>`,
+    (d) => api.rapido_guardar_producto({ id: p.id, nombre: d.nombre, precio: numero(d.precio), literal: !!d.literal,
+      costo: String(d.costo || "").trim(), costo_mayor: true }));
 }
 
 /* ---------------------------------------------------------------- REGISTRO RÁPIDO: bitácora por día */
@@ -601,7 +623,7 @@ async function pintarExtraerProductos() {
     if (p.extraido) return `<div class="ext-item hecho"><div class="ext-cab"><span class="chk-vacio"></span><b>${esc(p.nombre)}</b>
       <span class="meta">${dinero(p.precio)} · registrado ${fechaCorta(p.creado)}</span>
       <span class="chip ok">Ya en inventario: ${esc(p.principal || "")}</span></div></div>`;
-    const v = R.ext[p.id] ||= { marcado: !R.extSolo || R.extSolo.has(p.id), destino: p.sugerido ? String(p.sugerido) : "", tipo: p.tipo || p.nombre, refs: (p.refs || []).join(", "), precio: p.precio, costo: "", disp: "" };
+    const v = R.ext[p.id] ||= { marcado: !R.extSolo || R.extSolo.has(p.id), destino: p.sugerido ? String(p.sugerido) : "", tipo: p.tipo || p.nombre, refs: (p.refs || []).join(", "), precio: p.precio, costo: p.costo || "", disp: "" };
     return `<div class="ext-item ${v.marcado ? "" : "apagado"}" data-id="${p.id}">
       <label class="ext-cab"><input type="checkbox" class="ext-chk" ${v.marcado ? "checked" : ""}>
         <b>${esc(p.nombre)}</b><span class="meta">${dinero(p.precio)} · registrado ${fechaCorta(p.creado)}${p.activo ? "" : " · quitado de Rápido, pero tiene ventas por pasar"}</span>
@@ -843,6 +865,10 @@ function enlazarRapido() {
   // registrar (con corrector)
   $("#r-form-reg").addEventListener("submit", (e) => { e.preventDefault(); rRegistrar(e.submitter?.value === "vender"); });
   $("#r-reg-nombre").addEventListener("input", debounce(rPrevia, 180));
+  $("#r-costo-abrir").onclick = () => rCosto(true);
+  $("#r-costo-quitar").onclick = () => rCosto(false);
+  $("#r-reg-costo").addEventListener("input", rGanancia);
+  $("#r-reg-precio").addEventListener("input", rGanancia);
   $("#r-reg-prev").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && e.target.matches("[data-ref-inp]")) { e.preventDefault(); rAnadirRef(); }
   });

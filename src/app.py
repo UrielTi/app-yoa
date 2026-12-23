@@ -357,6 +357,8 @@ class Api:
                 rc.execute("ALTER TABLE productos ADD COLUMN refs TEXT")
             if "comprobante" not in [r["name"] for r in rc.execute("PRAGMA table_info(ventas)")]:
                 rc.execute("ALTER TABLE ventas ADD COLUMN comprobante TEXT")
+            if "costo" not in rcols:   # precio del proveedor (opcional): se usa al pasarlo al inventario
+                rc.execute("ALTER TABLE productos ADD COLUMN costo REAL")
         FOTOS_DIR.mkdir(parents=True, exist_ok=True)
         self.cambios = 0          # sube cada vez que el celular cambia algo; la UI lo consulta
         self.cambios_ventas = 0   # sube con cada venta nueva o anulada; el celular lo consulta
@@ -1084,6 +1086,16 @@ class Api:
             precio = 0
         if precio <= 0:
             return {"ok": False, "error": "Escribe el precio de venta"}
+        costo = None   # precio del proveedor: opcional
+        if str(p.get("costo") if p.get("costo") is not None else "").strip():
+            try:
+                costo = round(float(str(p["costo"]).replace(",", ".")), 2)
+            except ValueError:
+                return {"ok": False, "error": "El precio del proveedor no es un número válido"}
+            if costo <= 0:
+                return {"ok": False, "error": "El precio del proveedor debe ser mayor que 0"}
+            if costo > precio and not p.get("costo_mayor"):
+                return {"ok": False, "error": "El precio del proveedor es mayor que el de venta: revísalo"}
         refs = self._sumar_refs(refs, p.get("refs_extra"))
         rid = int(p.get("id") or 0)
         try:
@@ -1098,10 +1110,12 @@ class Api:
             if rid:
                 rc.execute("UPDATE productos SET nombre=?, precio=?, tipo=?, refs=?, actualizado=? WHERE id=?",
                            (nombre, precio, tipo, refs_json, ahora(), rid))
+                if "costo" in p:
+                    rc.execute("UPDATE productos SET costo=? WHERE id=?", (costo, rid))
             else:
-                rid = rc.execute("INSERT INTO productos (nombre, precio, tipo, refs, creado, actualizado) VALUES (?,?,?,?,?,?)",
-                                 (nombre, precio, tipo, refs_json, creado, ahora())).lastrowid
-        return {"ok": True, "id": rid, "nombre": nombre, "tipo": tipo, "refs": refs, "correcciones": correcciones}
+                rid = rc.execute("INSERT INTO productos (nombre, precio, tipo, refs, costo, creado, actualizado) VALUES (?,?,?,?,?,?,?)",
+                                 (nombre, precio, tipo, refs_json, costo, creado, ahora())).lastrowid
+        return {"ok": True, "id": rid, "nombre": nombre, "tipo": tipo, "refs": refs, "costo": costo, "correcciones": correcciones}
 
     def _sumar_refs(self, refs, extra):
         """Otras referencias a las que también sirve (opcional, se escriben aparte del nombre)."""

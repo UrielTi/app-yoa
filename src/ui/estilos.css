@@ -680,3 +680,14 @@ header button { white-space: nowrap; }
 .r-ref-nueva { display: inline-flex; gap: 4px; }
 .r-ref-nueva input { width: 150px; padding: 3px 8px; font-size: 13px; }
 .r-ref-nueva button { padding: 3px 10px; font-size: 12px; }
+
+/* Rápido: precio proveedor opcional al registrar */
+.r-costo-abrir { justify-self: start; display: inline-flex; align-items: center; gap: 4px; padding: 4px 0; border: 0;
+  background: none; color: var(--acento); font-weight: 600; font-size: 14px; }
+.r-costo-abrir span { font-weight: 400; color: var(--texto-2); }
+.r-costo-abrir:hover { background: none; text-decoration: underline; }
+.r-costo-campo { display: grid; gap: 6px; }
+.r-costo-fila { display: flex; gap: 6px; align-items: center; }
+.r-costo-fila input { flex: 1; }
+.r-costo-fila .link { font-size: 18px; padding: 0 8px; }
+#r-costo-gan .mal { color: var(--peligro); }

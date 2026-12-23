@@ -197,12 +197,19 @@
               <div class="r-prev" id="r-reg-prev" hidden></div>
               <label for="r-reg-precio">Precio de venta</label>
               <input id="r-reg-precio" type="number" min="1" step="any" placeholder="$">
+              <button type="button" class="r-costo-abrir" id="r-costo-abrir" data-ico="plus">Precio proveedor <span>· opcional</span></button>
+              <div class="r-costo-campo" id="r-costo-campo" hidden>
+                <label for="r-reg-costo">Precio proveedor <span class="meta">(opcional · lo que te costó)</span></label>
+                <div class="r-costo-fila"><input id="r-reg-costo" type="number" min="1" step="any" placeholder="$">
+                  <button type="button" class="link" id="r-costo-quitar" title="Quitar el precio proveedor">×</button></div>
+                <div class="meta" id="r-costo-gan"></div>
+              </div>
               <div class="r-reg-acc">
                 <button type="submit" value="registrar" data-ico="plus">Solo registrar</button>
                 <button type="submit" value="vender" class="primario" data-ico="shopping-cart">Añadir al carrito</button>
               </div>
             </form>
-            <p class="meta">Solo nombre y precio: escríbelo como salga, se corrige solo y detecta el tipo y las referencias a las que sirve. <b>Añadir al carrito</b> lo registra y lo pone en la venta. El costo y las cantidades se ponen después, al pasarlo al inventario principal.</p>
+            <p class="meta">Solo nombre y precio: escríbelo como salga, se corrige solo y detecta el tipo y las referencias a las que sirve. <b>Añadir al carrito</b> lo registra y lo pone en la venta. Si sabes el precio proveedor, ponlo de una vez; si no, se pone al pasarlo al inventario principal.</p>
           </div>
           <div class="panel panel-apartados" id="r-apartados-panel" hidden><h2 class="con-accion" data-ico="bookmark">Apartados pendientes</h2><ul class="lista apartados" id="r-apartados"></ul></div>
           <div class="panel"><h2><span id="r-hoy-tit">Ventas de hoy</span> <span class="sub-h2" id="r-hoy-total"></span></h2><ul class="lista historial" id="r-hoy"></ul></div>

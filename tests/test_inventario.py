@@ -511,6 +511,21 @@ class TestCorrector(unittest.TestCase):
 
 
 class TestRapidoCorrector(Base):
+    def test_precio_proveedor_opcional_al_registrar(self):
+        api = self.api
+        sin = api.rapido_guardar_producto({"nombre": "cable lightning", "precio": 15000})
+        self.assertIsNone(sin["costo"], "sin precio proveedor también se registra")
+        r = api.rapido_guardar_producto({"nombre": "vidrio a15", "precio": 15000, "costo": "4000"})
+        self.assertEqual(r["costo"], 4000)
+        self.assertIn("mayor", api.rapido_guardar_producto({"nombre": "vidrio a16", "precio": 1000, "costo": 4000})["error"])
+        self.assertTrue(api.rapido_guardar_producto({"nombre": "vidrio a16", "precio": 1000, "costo": 4000, "costo_mayor": True})["ok"])
+        self.assertFalse(api.rapido_guardar_producto({"nombre": "vidrio a17", "precio": 1000, "costo": "abc"})["ok"])
+        p = next(x for x in api.extraccion_productos()["productos"] if x["id"] == r["id"])
+        self.assertEqual(p["costo"], 4000, "llega escrito al pasarlo al inventario")
+        api.rapido_guardar_producto({"id": r["id"], "nombre": "vidrio a15", "precio": 15000})
+        self.assertEqual(next(x for x in api.extraccion_productos()["productos"] if x["id"] == r["id"])["costo"], 4000,
+                         "editar sin tocar el precio proveedor lo conserva")
+
     def test_otras_referencias_se_anaden_aparte_del_nombre(self):
         r = self.api.rapido_guardar_producto({"nombre": "estuche 360 y9 prime", "precio": 20000,
                                               "refs_extra": ["y9 2019", "Y9 Prime", " "]})
