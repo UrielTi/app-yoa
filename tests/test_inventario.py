@@ -125,6 +125,23 @@ class TestProductos(Base):
 
 
 # ------------------------------------------------------------------ ventas
+class TestPreferencias(Base):
+    def test_el_tema_se_recuerda_al_reabrir_la_app(self):
+        self.assertEqual(self.api.preferencias(), {})
+        self.assertTrue(self.api.guardar_preferencia("tema", "dark")["ok"])
+        self.assertTrue(self.api.guardar_preferencia("r-pend-oculto", 3)["ok"])
+        token = self.api.token
+        otra = app.Api()   # como cerrar y volver a abrir
+        self.assertEqual(otra.preferencias(), {"tema": "dark", "r-pend-oculto": 3})
+        self.assertEqual(otra.token, token, "guardar preferencias no cambia el enlace del celular")
+        self.assertTrue(otra.guardar_preferencia("r-pend-oculto", None)["ok"])
+        self.assertEqual(otra.preferencias(), {"tema": "dark"})
+
+    def test_rechaza_valores_raros(self):
+        self.assertFalse(self.api.guardar_preferencia("tema", "morado")["ok"])
+        self.assertFalse(self.api.guardar_preferencia("otra-cosa", 1)["ok"])
+
+
 class TestVentas(Base):
     def setUp(self):
         super().setUp()

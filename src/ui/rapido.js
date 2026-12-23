@@ -69,9 +69,9 @@ function rPintarPendientes(p) {
   R.pend = p;
   caja.hidden = !n;
   if (!n) return;
-  const oculto = +(localStorage.getItem("r-pend-oculto") ?? -1);
+  const oculto = +(pref("r-pend-oculto") ?? -1);
   const plegado = oculto >= n;   // ocultado con estos mismos (o más) pendientes
-  if (oculto > n) localStorage.setItem("r-pend-oculto", n);   // ya se pasaron algunos: recordar la cifra nueva
+  if (oculto > n) ponerPref("r-pend-oculto", n);   // ya se pasaron algunos: recordar la cifra nueva
   const detalle = [p.productos ? pl(p.productos, "producto") : "", p.ventas ? pl(p.ventas, "venta") : ""].filter(Boolean).join(" · ");
   caja.classList.toggle("plegado", plegado);
   caja.innerHTML = plegado
@@ -636,8 +636,8 @@ function enlazarRapido() {
     const b = e.target.closest("[data-pend]");
     if (!b || !R.pend) return;
     if (b.dataset.pend === "ir") return rIrAPasar();
-    if (b.dataset.pend === "ocultar") localStorage.setItem("r-pend-oculto", R.pend.productos + R.pend.ventas);
-    if (b.dataset.pend === "abrir") localStorage.removeItem("r-pend-oculto");
+    if (b.dataset.pend === "ocultar") ponerPref("r-pend-oculto", R.pend.productos + R.pend.ventas);
+    if (b.dataset.pend === "abrir") ponerPref("r-pend-oculto", null);
     rPintarPendientes(R.pend);
   });
 

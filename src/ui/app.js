@@ -42,6 +42,14 @@ function aviso(msg, mal = false) {
   aviso.t = setTimeout(() => (a.className = ""), 2600);
 }
 
+/* Preferencias guardadas por el backend (sobreviven al cerrar la app). */
+const pref = (k) => estado.prefs?.[k] ?? null;
+function ponerPref(k, v) {
+  estado.prefs = { ...estado.prefs };
+  if (v === null || v === undefined) delete estado.prefs[k]; else estado.prefs[k] = v;
+  api.guardar_preferencia(k, v ?? null);
+}
+
 function debounce(fn, ms = 150) {
   let t;
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
@@ -775,13 +783,13 @@ const abreviar = (v) => v >= 1e6 ? (v / 1e6).toFixed(1).replace(/\.0$/, "") + "M
 function enlazar() {
   $$(".nav button[data-vista]").forEach((b) => b.addEventListener("click", () => irA(b.dataset.vista)));
 
-  // tema claro/oscuro (se recuerda)
-  const tema = localStorage.getItem("tema") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  // tema claro/oscuro: se recuerda en config.json (la ventana borra su memoria al cerrarse)
+  const tema = pref("tema") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   document.documentElement.dataset.theme = tema;
   $("#tema").onclick = () => {
     const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = t;
-    localStorage.setItem("tema", t);
+    ponerPref("tema", t);
   };
 
   // inicio: buscador de disponibilidad
@@ -1029,6 +1037,7 @@ document.addEventListener("click", (e) => {
 
 window.addEventListener("pywebviewready", async () => {
   api = window.pywebview.api;
+  estado.prefs = await api.preferencias().catch(() => ({}));
   ponerIconos();
   enlazar();
   enlazarExtras();

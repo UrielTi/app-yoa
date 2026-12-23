@@ -329,8 +329,41 @@ class Api:
             return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["token"]
         except (OSError, ValueError, KeyError):
             token = secrets.token_urlsafe(12)
-            CONFIG_PATH.write_text(json.dumps({"token": token}), encoding="utf-8")
+            CONFIG_PATH.write_text(json.dumps({**self._config(), "token": token}), encoding="utf-8")  # conserva las preferencias
             return token
+
+    # ---------- preferencias de la interfaz (tema, avisos ocultos)
+    # La ventana borra su memoria (localStorage) al cerrarse, así que se guardan en config.json.
+    PREFERENCIAS = {"tema": ("light", "dark"), "r-pend-oculto": None}
+
+    def _config(self) -> dict:
+        try:
+            return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def preferencias(self):
+        prefs = self._config().get("prefs")
+        return {k: v for k, v in prefs.items() if k in self.PREFERENCIAS} if isinstance(prefs, dict) else {}
+
+    def guardar_preferencia(self, clave: str, valor=None):
+        if clave not in self.PREFERENCIAS:
+            return {"ok": False, "error": "Preferencia desconocida"}
+        permitidos = self.PREFERENCIAS[clave]
+        if valor is not None and permitidos and valor not in permitidos:
+            return {"ok": False, "error": "Valor inválido"}
+        if valor is not None and not permitidos and not isinstance(valor, (int, float, str)):
+            return {"ok": False, "error": "Valor inválido"}
+        cfg = self._config()
+        prefs = cfg.get("prefs") if isinstance(cfg.get("prefs"), dict) else {}
+        if valor is None:
+            prefs.pop(clave, None)
+        else:
+            prefs[clave] = valor
+        cfg["prefs"] = prefs
+        cfg.setdefault("token", self.token)
+        CONFIG_PATH.write_text(json.dumps(cfg), encoding="utf-8")
+        return {"ok": True}
 
     def iniciar_servidor(self):
         self.puerto = servidor.iniciar(self, FOTOS_DIR, Path(recurso("ui/movil.html")), self.token)
