@@ -143,17 +143,22 @@
 
     <div class="r-tab activa" id="rt-inicio">
       <div class="grid2 ventas">
-        <div class="panel">
-          <h2>Vender <span class="sub-h2">· toca un producto; el precio se puede cambiar</span></h2>
-          <input class="buscar" id="r-buscar" placeholder="Busca el producto…  (Enter agrega el marcado)" autocomplete="off">
+        <div class="panel r-vender">
+          <div class="r-paso"><span class="r-num">1</span> Busca el producto y tócalo para añadirlo al carrito</div>
+          <div class="r-buscador" data-ico="search">
+            <input id="r-buscar" placeholder="Escribe el producto… ej.: vidrio a12" autocomplete="off">
+          </div>
           <ul class="sugerencias r-sug" id="r-sug"></ul>
-          <table class="carrito">
-            <thead><tr><th>Producto</th><th class="n">Precio</th><th class="n">Cant.</th><th class="n">Subtotal</th><th></th></tr></thead>
-            <tbody id="r-carrito"></tbody>
-          </table>
-          <p class="vacio" id="r-carrito-vacio">Aún no hay productos en esta venta.</p>
+          <div class="r-carro">
+            <div class="r-carro-cab" data-ico="shopping-cart">Carrito de venta <span class="r-carro-n" id="r-carro-n"></span></div>
+            <table class="carrito">
+              <thead><tr><th>Producto</th><th class="n">Precio</th><th class="n">Cant.</th><th class="n">Subtotal</th><th></th></tr></thead>
+              <tbody id="r-carrito"></tbody>
+            </table>
+            <p class="vacio" id="r-carrito-vacio">El carrito está vacío. Si el cliente lleva varias cosas, añádelas todas aquí.</p>
+          </div>
           <div class="campo-pago">
-            <label>Método de pago *</label>
+            <div class="r-paso"><span class="r-num">2</span> ¿Cómo paga el cliente?</div>
             <div class="metodos" id="r-metodos">
             <button type="button" data-m="Efectivo" data-ico="banknote">Efectivo</button>
             <button type="button" data-m="Nequi">Nequi</button>
@@ -165,7 +170,7 @@
           </div>
           <input id="r-nota" placeholder="Nota (opcional): cliente, teléfono…">
           <div class="descuento">
-            <button type="button" class="link" id="r-abrir-desc" data-ico="percent">Aplicar descuento</button>
+            <button type="button" class="r-btn-desc" id="r-abrir-desc" data-ico="percent">Aplicar descuento</button>
             <div class="desc-campo" id="r-desc-campo" hidden>
               <label for="r-desc-monto">Descuento $</label>
               <input type="number" id="r-desc-monto" min="0" step="any" placeholder="Ej.: 5000">
@@ -177,18 +182,20 @@
           <button class="primario ancho" id="r-cobrar">Registrar venta</button>
         </div>
         <div>
-          <div class="panel">
-            <h2>Registrar producto rápido</h2>
+          <div class="panel r-registrar" id="r-panel-reg">
+            <h2 class="r-reg-tit" data-ico="plus">Registrar producto nuevo</h2>
             <form id="r-form-reg" class="r-reg" autocomplete="off">
-              <input id="r-reg-nombre" placeholder="Nombre. Ej.: estuche silicon a15, blindado iphone 13 14">
+              <label for="r-reg-nombre">Nombre del producto</label>
+              <input id="r-reg-nombre" placeholder="Ej.: estuche silicon a15, blindado iphone 13 14">
               <div class="r-prev" id="r-reg-prev" hidden></div>
-              <input id="r-reg-precio" type="number" min="1" step="any" placeholder="Precio de venta $">
+              <label for="r-reg-precio">Precio de venta</label>
+              <input id="r-reg-precio" type="number" min="1" step="any" placeholder="$">
               <div class="r-reg-acc">
-                <button type="submit" value="registrar" data-ico="plus">Registrar</button>
-                <button type="submit" value="vender" class="primario" data-ico="shopping-cart">Registrar y vender</button>
+                <button type="submit" value="registrar" data-ico="plus">Solo registrar</button>
+                <button type="submit" value="vender" class="primario" data-ico="shopping-cart">Añadir al carrito</button>
               </div>
             </form>
-            <p class="meta">Solo nombre y precio: escríbelo como salga, se corrige solo y detecta el tipo y las referencias a las que sirve. El costo y las cantidades se ponen después, al pasarlo al inventario principal.</p>
+            <p class="meta">Solo nombre y precio: escríbelo como salga, se corrige solo y detecta el tipo y las referencias a las que sirve. <b>Añadir al carrito</b> lo registra y lo pone en la venta. El costo y las cantidades se ponen después, al pasarlo al inventario principal.</p>
           </div>
           <div class="panel"><h2>Ventas de hoy <span class="sub-h2" id="r-hoy-total"></span></h2><ul class="lista historial" id="r-hoy"></ul></div>
         </div>

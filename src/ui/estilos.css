@@ -496,3 +496,76 @@ header button { white-space: nowrap; }
 .pasos-comp { margin: 8px 0 10px; padding-left: 18px; font-size: 14px; display: grid; gap: 6px; }
 #modal-foto { width: 460px; }
 #modal-foto .espera { margin-top: 6px; }
+
+/* Rápido · vender: buscador grande, carrito de venta visible, pasos claros */
+.r-vender { padding: 22px; }
+.r-paso { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; margin: 0 0 10px; }
+.r-num { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; flex: none;
+  background: var(--acento); color: var(--acento-texto); font-size: 14px; font-weight: 700; }
+.r-buscador { position: relative; display: flex; width: 100%; }
+.r-buscador > svg.ico { position: absolute; left: 18px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; color: var(--texto-2); pointer-events: none; }
+.r-buscador input { width: 100%; font-size: 19px; padding: 16px 18px 16px 52px; border-radius: 14px; border-width: 2px; }
+.r-buscador input:focus { border-color: var(--acento); box-shadow: 0 0 0 4px color-mix(in srgb, var(--acento) 18%, transparent); }
+#v-rapido .r-sug { margin: 8px 0 16px; border-radius: 12px; }
+#v-rapido .r-sug li.op { padding: 11px 16px; font-size: 15px; align-items: center; }
+#v-rapido .r-sug li.op b { font-size: 15px; }
+#v-rapido .r-sug li.nuevo { display: flex; align-items: center; gap: 14px; padding: 14px 16px; color: var(--texto); font-weight: 400;
+  background: color-mix(in srgb, var(--acento) 9%, var(--superficie)); border-top: 1px solid var(--borde); }
+#v-rapido .r-sug li.nuevo:only-child { border-top: 0; }
+#v-rapido .r-sug li.nuevo:hover, #v-rapido .r-sug li.nuevo.sel { background: color-mix(in srgb, var(--acento) 17%, var(--superficie)); }
+.r-nuevo-mas { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; flex: none; background: var(--acento); color: var(--acento-texto); }
+.r-nuevo-mas svg.ico { width: 22px; height: 22px; }
+.r-nuevo-txt { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.r-nuevo-txt b { font-size: 16px; color: var(--acento); overflow-wrap: anywhere; }
+.r-nuevo-txt span { font-size: 13px; color: var(--texto-2); }
+#v-rapido .r-sug li.nuevo > svg.ico { width: 20px; height: 20px; color: var(--acento); }
+
+.r-carro { border: 2px solid var(--borde); border-radius: 14px; margin: 6px 0 18px; overflow: hidden; }
+.r-carro.lleno { border-color: var(--acento); }
+.r-carro-cab { display: flex; align-items: center; gap: 10px; padding: 12px 16px; font-size: 16px; font-weight: 650; background: var(--hover); }
+.r-carro-cab svg.ico { width: 20px; height: 20px; color: var(--acento); }
+.r-carro-n { margin-left: auto; font-size: 13px; font-weight: 600; padding: 2px 10px; border-radius: 99px; background: var(--acento); color: var(--acento-texto); }
+.r-carro-n:empty { display: none; }
+.r-carro table { margin: 0; }
+.r-carro th { padding: 8px 14px; }
+.r-carro td { padding: 12px 14px; font-size: 15px; }
+.r-carro td:first-child { font-weight: 600; min-width: 150px; }
+.r-carro td[data-sub] { font-weight: 650; }
+.r-carro thead { display: none; }
+.r-carro.lleno thead { display: table-header-group; }
+.r-carro .vacio { margin: 0; padding: 20px 16px; font-size: 14px; }
+#r-carrito input.precio { width: 100px; font-size: 15px; padding: 7px 10px; }
+.r-carro .pasos-cant { gap: 8px; }
+.r-carro .pasos-cant b { font-size: 16px; min-width: 22px; }
+.r-carro .pasos-cant button { width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--borde); border-radius: 8px; }
+.r-carro .pasos-cant button svg.ico, .r-carro td.acc svg.ico { width: 16px; height: 16px; }
+
+#v-rapido .campo-pago { margin: 0 0 12px; }
+#r-metodos { gap: 8px; }
+#r-metodos button { min-width: 0; padding: 14px 6px; font-size: 15px; font-weight: 600; border-width: 2px; border-radius: 10px; }
+#r-metodos button.activo { box-shadow: 0 0 0 3px color-mix(in srgb, var(--acento) 25%, transparent); }
+#r-metodo-otro, #r-nota { margin-top: 10px; font-size: 15px; padding: 11px 14px; }
+#v-rapido .descuento { margin: 12px 0; }
+.r-btn-desc { width: 100%; padding: 12px 14px; font-size: 15px; font-weight: 600; border: 2px dashed var(--borde); border-radius: 10px;
+  display: flex; align-items: center; justify-content: center; gap: 8px; }
+.r-btn-desc:hover { border-color: var(--acento); color: var(--acento); }
+.r-btn-desc svg.ico { width: 18px; height: 18px; }
+.r-btn-desc[hidden] { display: none; }
+#r-desc-campo { padding: 8px 12px; border: 2px solid var(--borde); border-radius: 10px; }
+#r-desc-campo label { font-size: 15px; color: var(--texto); font-weight: 600; }
+#r-desc-monto { font-size: 16px; padding: 9px 12px; }
+#v-rapido .total-fila { font-size: 18px; font-weight: 600; padding-top: 12px; border-top: 2px solid var(--borde); }
+#r-total { font-size: 32px; }
+#r-cobrar { padding: 16px; font-size: 17px; font-weight: 700; border-radius: 12px; }
+
+/* Rápido · registrar producto nuevo */
+.r-registrar { padding: 22px; }
+.r-reg-tit { display: flex; align-items: center; gap: 8px; font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--texto); }
+.r-reg-tit svg.ico { width: 22px; height: 22px; padding: 3px; border-radius: 50%; background: var(--acento); color: var(--acento-texto); }
+.r-reg { gap: 6px; }
+.r-reg label { font-size: 13px; font-weight: 600; color: var(--texto-2); margin-top: 4px; }
+#r-reg-nombre, #r-reg-precio { font-size: 17px; padding: 13px 16px; border-radius: 12px; border-width: 2px; }
+.r-reg-acc { margin-top: 8px; }
+.r-reg-acc button { flex: 1; padding: 13px 12px; font-size: 15px; font-weight: 600; border-radius: 10px; }
+.r-registrar.destello { animation: r-destello 1.4s ease-out; }
+@keyframes r-destello { 0%, 35% { border-color: var(--acento); box-shadow: 0 0 0 5px color-mix(in srgb, var(--acento) 30%, transparent); } 100% { box-shadow: 0 0 0 0 transparent; } }

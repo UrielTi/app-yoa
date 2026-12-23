@@ -54,7 +54,10 @@ async function rBuscar() {
   let html = "";
   if (rap.length) html += `<li class="grupo">${q ? "En Rápido" : "Registrados en Rápido"}</li>` + rap.map((p, i) => op(p, i)).join("");
   if (pri.length) html += `<li class="grupo">Del inventario principal <span class="meta">— aquí no se descuenta su stock</span></li>` + pri.map((p, i) => op(p, rap.length + i)).join("");
-  if (q && !R.sug.some((p) => norm(p.nombre) === norm(q))) html += `<li class="nuevo" data-nuevo>${ico("plus")} Registrar «${esc(q)}» en Rápido</li>`;
+  if (q && !R.sug.some((p) => norm(p.nombre) === norm(q))) html += `<li class="nuevo" data-nuevo title="Pasa este nombre al formulario de la derecha">
+      <span class="r-nuevo-mas">${ico("plus")}</span>
+      <span class="r-nuevo-txt"><b>Registrar «${esc(q)}»</b><span>${R.sug.length ? "¿No es ninguno de estos? " : "No está registrado. "}Toca aquí y ponle el precio a la derecha</span></span>
+      ${ico("arrow-right")}</li>`;
   if (!html) html = `<li class="meta vacia">Aún no hay productos en Rápido: regístralos a la derecha (solo nombre y precio).</li>`;
   $("#r-sug").innerHTML = html;
 }
@@ -90,6 +93,9 @@ function rPintarCarrito() {
       <td class="acc"><button class="link peligro" data-quitar="${i}" title="Quitar">${ico("x")}</button></td>
     </tr>`).join("");
   $("#r-carrito-vacio").hidden = R.carrito.length > 0;
+  const n = R.carrito.reduce((s, it) => s + it.cantidad, 0);
+  $("#r-carro-n").textContent = n ? pl(n, "producto") : "";
+  $(".r-carro").classList.toggle("lleno", n > 0);
   rPintarTotal();
 }
 
@@ -156,7 +162,7 @@ async function rRegistrar(vender) {
   $("#r-reg-precio").value = "";
   R.literal = false;
   rPrevia();
-  if (vender) { rAgregar({ origen: "rapido", id: r.id, nombre, precio }); aviso(`«${nombre}» registrado y agregado a la venta`); }
+  if (vender) { rAgregar({ origen: "rapido", id: r.id, nombre, precio }); aviso(`«${nombre}» registrado y añadido al carrito`); }
   else { aviso(`«${nombre}» registrado en Rápido`); rBuscar(); $("#r-reg-nombre").focus(); }
 }
 
@@ -184,6 +190,19 @@ async function rPrevia() {
       it.agregado ? `se agregó «${esc(it.agregado)}»` : ""].filter(Boolean).join(" · ")}</div>` : ""}
     ${igual ? "" : '<button type="button" class="link" data-literal>Dejar como lo escribí</button>'}`;
   caja.hidden = false;
+}
+
+/* La sugerencia «Registrar …» pasa lo escrito al formulario de la derecha y lo resalta. */
+function rPasarAlRegistro() {
+  const q = $("#r-buscar").value.trim();
+  if (!q) return;
+  $("#r-reg-nombre").value = q;
+  R.literal = false;
+  rPrevia();
+  const panel = $("#r-panel-reg");
+  panel.classList.remove("destello"); void panel.offsetWidth; panel.classList.add("destello");
+  panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  $("#r-reg-precio").focus();
 }
 
 function rVentaHTML(v, conFecha = false) {
@@ -546,14 +565,14 @@ function enlazarRapido() {
     if (e.key === "Enter") {
       e.preventDefault();
       if (R.sug.length) rAgregar(R.sug[R.sel]);
-      else if (bus.value.trim()) { $("#r-reg-nombre").value = bus.value.trim(); R.literal = false; rPrevia(); $("#r-reg-precio").focus(); }
+      else if (bus.value.trim()) rPasarAlRegistro();
     }
     if (e.key === "Escape") { bus.value = ""; rBuscar(); }
   });
   sug.addEventListener("click", (e) => {
     const op = e.target.closest("li.op");
     if (op) return rAgregar(R.sug[+op.dataset.i]);
-    if (e.target.closest("[data-nuevo]")) { $("#r-reg-nombre").value = bus.value.trim(); R.literal = false; rPrevia(); $("#r-reg-precio").focus(); }
+    if (e.target.closest("[data-nuevo]")) rPasarAlRegistro();
   });
   $("#r-carrito").addEventListener("input", (e) => {
     const i = e.target.dataset.i;
