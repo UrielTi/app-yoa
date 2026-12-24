@@ -1140,3 +1140,30 @@ class TestPantalla(unittest.TestCase):
                 nombre = m.group(1) or m.group(2)
                 self.assertNotIn(nombre, vistos, f"«{nombre}» está en {vistos.get(nombre)} y en {js.name}")
                 vistos[nombre] = js.name
+
+
+
+class TestReferenciasEnVender(Base):
+    def test_busca_y_muestra_todas_las_referencias(self):
+        r = self.api.rapido_guardar_producto({"nombre": "lente de camara 17 pro max", "precio": 20000,
+                                              "refs_extra": ["16 pro", "16 pro max", "18 pro max", "14 pro max"]})
+        self.assertTrue(r["ok"])
+        for q in ("lente 16 pro max", "14 pro max", "lente camara 18 pro max", "17 pro max"):
+            res = self.api.rapido_productos(q, False)["rapidos"]
+            self.assertEqual([x["id"] for x in res], [r["id"]], q)
+            self.assertEqual(len(res[0]["refs_todas"]), 5)
+        self.assertEqual(self.api.rapido_productos("lente 15 pro", False)["rapidos"], [])
+
+    def test_referencias_agregadas_en_el_inventario_tambien_sirven_en_vender(self):
+        r = self.api.rapido_guardar_producto({"nombre": "lente de camara 17 pro max", "precio": 20000})["id"]
+        a = self.producto("Lente de Cámara", ["17 Pro Max"], stock=5)
+        with app.conectar_rapido() as rc:   # ya pasó al inventario
+            rc.execute("UPDATE productos SET principal_id=? WHERE id=?", (a, r))
+        self.assertTrue(self.api.agregar_referencia(a, "16 Pro Max")["ok"])
+        res = self.api.rapido_productos("lente 16 pro max")
+        self.assertEqual([x["id"] for x in res["rapidos"]], [r])
+        self.assertIn("16 Pro Max", res["rapidos"][0]["refs_todas"])
+        # el del inventario trae sus referencias para mostrarlas
+        b = self.producto("Vidrio", ["A15", "A16"], stock=3)
+        pri = self.api.rapido_productos("vidrio a16")["principal"]
+        self.assertEqual(pri[0]["refs_todas"], ["A15", "A16"])

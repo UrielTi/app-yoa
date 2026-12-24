@@ -1726,7 +1726,13 @@ class Api:
             else:
                 r["refs"] = json.loads(r["refs"] or "[]")
             pp = principal.get(r["principal_id"]) if r["principal_id"] else None
-            out.append({**r, "origen": "rapido", "vendidos": v.get("unidades") or 0, "ingresos": round(v.get("ingresos") or 0, 2),
+            # las referencias a las que sirve: las suyas y, si ya pasó al inventario, también las que tenga allá
+            todas, vistas = [], set()
+            for x in list(r["refs"]) + (list(pp["refs"]) if pp else []):
+                x = " ".join(str(x or "").split())
+                if x and normalizar(x) not in vistas:
+                    vistas.add(normalizar(x)); todas.append(x)
+            out.append({**r, "refs_todas": todas, "origen": "rapido", "vendidos": v.get("unidades") or 0, "ingresos": round(v.get("ingresos") or 0, 2),
                         "pendientes": v.get("pendientes") or 0, "ventas_pendientes": v.get("ventas_pendientes") or 0,
                         "ultima_venta": v.get("ultima"), "extraido": bool(r["principal_id"]),
                         "principal": pp["nombre_completo"] if pp else None, "principal_codigo": pp["codigo"] if pp else None,
@@ -1754,8 +1760,12 @@ class Api:
         tokens = normalizar(q).split()
         corregido = normalizar(self._interpretar(q)["nombre"]).replace("/", " ").split() if tokens else []
         def ok(r):
-            general, refs = (r["tipo"], r["refs"]) if r.get("refs") else (r["nombre"], [])
-            return coincidencia(tokens, general, refs) or (corregido and coincidencia(corregido, general, refs))
+            if not tokens:
+                return True
+            refs = r.get("refs_todas") or r.get("refs") or []
+            general = r["tipo"] if refs else r["nombre"]
+            # también por el nombre completo, por si el tipo detectado no incluye alguna palabra que se escribió
+            return any(coincidencia(t, g, refs) for t in (tokens, corregido) if t for g in (general, r["nombre"]))
         with conectar_rapido() as rc, conectar() as con:
             rapidos = [r for r in self._r_productos(rc, con) if ok(r)]
             principal = []
@@ -1766,7 +1776,8 @@ class Api:
                     for p in self.listar_productos(consulta):
                         vistos.setdefault(p["id"], p)
                 principal = [{"origen": "principal", "id": p["id"], "nombre": p["nombre_completo"], "precio": p["precio"],
-                              "stock": p["stock"], "icono": p["icono"], "codigo": p["codigo"] or ""}
+                              "stock": p["stock"], "icono": p["icono"], "codigo": p["codigo"] or "",
+                              "tipo": p["tipo"], "refs_todas": list(p["refs"])}
                              for p in vistos.values() if p["id"] not in enlazados]
         return {"rapidos": rapidos, "principal": principal}
 

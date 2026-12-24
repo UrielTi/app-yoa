@@ -164,6 +164,19 @@ function rVentaPrincipalHTML(v) {
   </li>`;
 }
 
+/* «Sirve para: 17 Pro Max · 16 Pro · …»: todas las referencias del producto, con las buscadas resaltadas y primero. */
+function rSirveHTML(p, q) {
+  const refs = p.refs_todas || p.refs || [];
+  if (refs.length < 2 && p.origen !== "principal") return "";   // con una sola, ya está en el nombre
+  if (!refs.length) return "";
+  const toks = norm(q).split(/\s+/).filter(Boolean);
+  const pega = (r) => toks.length && toks.some((k) => norm(r).split(/\s+/).includes(k));
+  const orden = [...refs].sort((a, b) => pega(b) - pega(a));
+  return `<span class="r-sirve">Sirve para: ${orden.map((r) => `<span class="r-ref ${pega(r) ? "si" : ""}">${resaltar(r, q)}</span>`).join("")}</span>`;
+}
+// del inventario el nombre ya trae todas las referencias («Lente · 17 Pro Max, 16 Pro…»): se muestra solo el tipo y abajo «Sirve para»
+const rNombreCorto = (p) => (p.origen === "principal" && p.tipo && (p.refs_todas || []).length ? p.tipo : p.nombre);
+
 async function rBuscar() {
   const q = $("#r-buscar").value.trim();
   const r = await api.rapido_productos(q, true);
@@ -173,9 +186,10 @@ async function rBuscar() {
   R.sug = [...rap, ...pri];
   R.sel = Math.min(R.sel, Math.max(R.sug.length - 1, 0));
   const op = (p, i) => `<li class="op ${i === R.sel ? "sel" : ""}" data-i="${i}">
-      <span>${p.origen === "principal" ? tipoIco(p.icono, p.nombre) : ico("zap", "tipo")}${resaltar(p.nombre, q)}
+      <span class="r-op-txt"><span>${p.origen === "principal" ? tipoIco(p.icono, p.nombre) : ico("zap", "tipo")}${resaltar(rNombreCorto(p), q)}
         ${p.origen === "principal" ? (p.stock > 0 ? `<span class="meta">· ${p.stock} en stock</span>` : '<span class="agotado-inv">· agotado en el inventario</span>')
           : p.extraido ? `<span class="chip ok">en inventario</span>` : ""}</span>
+        ${rSirveHTML(p, q)}</span>
       <b>${dinero(p.precio)}</b></li>`;
   let html = "";
   if (rap.length) html += `<li class="grupo">${q ? "En Rápido" : "Registrados en Rápido"}</li>` + rap.map((p, i) => op(p, i)).join("");
