@@ -25,7 +25,7 @@ import corrector
 import servidor
 
 APP_NAME = "Inventario"
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 # "usuario/repositorio" público en GitHub donde se publican los Releases con el .exe.
 # Vacío = el actualizador queda apagado.
 GITHUB_REPO = "UrielTi/app-yoa"
