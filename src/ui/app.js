@@ -1063,10 +1063,10 @@ window.addEventListener("pywebviewready", async () => {
   estado.prefs = await api.preferencias().catch(() => ({}));
   ponerIconos();
   enlazar();
-  enlazarExtras();
+  enlazarExtras();    // celular, fotos y comprobantes
   enlazarRapido();
   enlazarApartados();
-  enlazarExtras();
+  enlazarNuevos();    // gastos, descontar, anotaciones y proveedores (extras.js)
   api.version().then((v) => ($("#version").textContent = "v" + v));
   estado.movil = await api.info_movil();
   await cargarListas();

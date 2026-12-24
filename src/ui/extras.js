@@ -452,7 +452,7 @@ function cambiarFechaVentana(g) {
 }
 
 /* ================================================================ eventos */
-function enlazarExtras() {
+function enlazarNuevos() {   // gastos, descontar, anotaciones y proveedores
   $("#v-gastos").onclick = () => abrirGastos();
   $("#r-gastos").onclick = () => abrirGastos(R.modo === "pasado" ? R.pasado : "");
 

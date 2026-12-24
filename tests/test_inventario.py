@@ -1128,3 +1128,15 @@ class TestTiposConVender(Base):
         m = self.api.metricas("dia")
         self.assertEqual(m["sin_registrar"], [])
         self.assertEqual(next(t for t in m["tipos"] if t["tipo"] == "Vidrio")["unidades"], 3)
+
+
+class TestPantalla(unittest.TestCase):
+    def test_no_hay_funciones_repetidas_entre_archivos(self):
+        """Dos archivos con la misma función: la última tapa a la otra y sus botones dejan de funcionar."""
+        import re
+        vistos = {}
+        for js in sorted((Path(__file__).resolve().parent.parent / "src" / "ui").glob("*.js")):
+            for m in re.finditer(r"^(?:async )?function ([A-Za-z0-9_]+)|^(?:const|let) ([A-Za-z0-9_]+) =", js.read_text(encoding="utf-8"), re.M):
+                nombre = m.group(1) or m.group(2)
+                self.assertNotIn(nombre, vistos, f"«{nombre}» está en {vistos.get(nombre)} y en {js.name}")
+                vistos[nombre] = js.name
