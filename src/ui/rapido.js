@@ -149,6 +149,9 @@ async function rInicio() {
       return nueva(v) ? html.replace("<li class=\"", `<li class="nueva `) : html;
     }).join("")
     : `<li class="meta">${rDia() ? "Aún no hay ventas registradas ese día." : "Aún no hay ventas hoy en Rápido."}</li>`;
+  // la lista tiene su propia barra: si estaba bajada, la venta recién registrada quedaba cortada arriba
+  // (se veía el descuento pero no el producto). Vuelve arriba para que se vea completa.
+  if (R.irArriba) { R.irArriba = false; $("#r-hoy").scrollTop = 0; }
   pintarDiaVender();
 }
 
@@ -331,6 +334,7 @@ async function rCobrar() {
   rDescuento(false);
   rMetodo(null);
   R.nuevas.add(`r${r.id}`);
+  R.irArriba = true;
   aviso(`Venta rápida #${r.id} · ${dinero(r.total)}${rDia() ? ` · guardada el ${fechaDia(rDia()).toLowerCase()}` : ""}${franjaTxt}`);
   refrescar();
   if (metodo !== "Efectivo") pedirComprobante(r.id, r.total, metodo, "rapido");
