@@ -1172,6 +1172,30 @@ class Api:
                 (desde, hasta)))]
         return out
 
+    def dias_recientes(self, hasta: str | None = None, n: int = 14):
+        """Lo vendido en cada uno de los últimos `n` días hasta `hasta` (para elegir el día en Reportes),
+        y el último día que tuvo ventas (Reportes abre ahí si hoy todavía no se ha vendido nada)."""
+        try:
+            h = dt.date.fromisoformat(str(hasta)[:10]) if hasta else dt.date.today()
+        except ValueError:
+            h = dt.date.today()
+        n = max(1, min(int(n or 14), 62))
+        d0 = h - dt.timedelta(days=n - 1)
+        por = {}
+        for v in self._ventas_todas(d0.isoformat(), (h + dt.timedelta(days=1)).isoformat()):
+            x = por.setdefault(v["fecha"][:10], [0.0, 0])
+            x[0] += v["total"]; x[1] += 1
+        dias = [{"fecha": (d0 + dt.timedelta(days=i)).isoformat(), "dia": DIAS_SEMANA[(d0 + dt.timedelta(days=i)).weekday()],
+                 "total": round(por.get((d0 + dt.timedelta(days=i)).isoformat(), [0, 0])[0], 2),
+                 "ventas": por.get((d0 + dt.timedelta(days=i)).isoformat(), [0, 0])[1]} for i in range(n)]
+        ultimo = None
+        with conectar() as con:
+            r = con.execute("SELECT MAX(fecha) FROM ventas WHERE anulada = 0").fetchone()[0]
+        with conectar_rapido() as rc:
+            r2 = rc.execute("SELECT MAX(fecha) FROM ventas WHERE anulada = 0 AND principal_id IS NULL").fetchone()[0]
+        ultimo = max([x for x in (r, r2) if x], default=None)
+        return {"dias": dias, "ultimo": ultimo[:10] if ultimo else None}
+
     def _pesos_semana(self, hasta: dt.date):
         """Qué parte de las ventas cae en cada día de la semana (8 semanas antes de `hasta`).
         Con poca historia todos los días pesan igual."""

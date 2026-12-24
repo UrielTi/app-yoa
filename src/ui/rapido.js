@@ -119,6 +119,7 @@ async function rInicio() {
       return nueva(v) ? html.replace("<li class=\"", `<li class="nueva `) : html;
     }).join("")
     : `<li class="meta">${rDia() ? "Aún no hay ventas registradas ese día." : "Aún no hay ventas hoy en Rápido."}</li>`;
+  pintarDiaVender();
 }
 
 // Venta que quedó en Ventas (inventario principal): se muestra en el día para que se vea todo junto

@@ -227,6 +227,11 @@
           <div class="panel panel-apartados" id="r-apartados-panel" hidden><h2 class="con-accion" data-ico="bookmark">Apartados pendientes</h2><ul class="lista apartados" id="r-apartados"></ul></div>
           <div class="panel"><h2 class="con-accion"><span><span id="r-hoy-tit">Ventas de hoy</span> <span class="sub-h2" id="r-hoy-total"></span></span>
             <button class="link" id="r-gastos" data-ico="wallet" title="Anotar plata que se gastó este día (se resta del día)">Gastos <span class="insignia gasto" id="r-badge-gastos" hidden></span></button></h2><ul class="lista historial" id="r-hoy"></ul></div>
+          <div class="panel r-dia-graf" id="r-dia-graf" hidden>
+            <h2 class="con-accion"><span><span data-ico="trending-up">Cómo va el día</span></span><button class="link" id="r-dia-rep" data-ico="chart-column">Ver en Reportes</button></h2>
+            <p class="r-dia-res" id="r-dia-res"></p>
+            <div id="r-graf-horas" class="viz-root"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -348,6 +353,7 @@
       <button id="exportar" data-ico="file-down">Exportar a Obsidian</button>
     </header>
     <h2 class="etiqueta-periodo" id="etiqueta-periodo"></h2>
+    <div class="rep-dias" id="rep-dias" hidden></div>
     <div class="tarjetas" id="rep-kpis"></div>
 
     <!-- META DEL MES -->

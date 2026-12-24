@@ -11,12 +11,14 @@ const kpi = (titulo, v, d = "", clase = "") => `<div class="tarjeta ${clase}"><d
 const fechaCortaDia = (iso) => new Date(iso + "T12:00:00").toLocaleDateString("es-CO", { day: "numeric", month: "short" });
 
 async function pintarReportes() {
+  await diaInicialReportes();
   const turno = (estado.repTurno = (estado.repTurno || 0) + 1);   // si cambian de periodo rápido, vale la última
   const [r, m, meta, rep] = await Promise.all([
     api.resumen(estado.periodo, estado.fechaRef), api.metricas(estado.periodo, estado.fechaRef),
     api.meta_mes(estado.fechaRef), api.sugerencias_stock(estado.fechaRef),
   ]);
   if (turno !== estado.repTurno) return;
+  pintarTiraDias();
   const t = r.totales;
   $("#etiqueta-periodo").textContent = r.etiqueta;
   const conCosto = t.total - (t.rapido?.venta_sin_costo || 0);   // el margen, solo sobre lo que tiene precio proveedor
@@ -36,8 +38,12 @@ async function pintarReportes() {
 
   // gráfico principal: el pico resaltado
   const pico = r.serie.reduce((a, d, i) => (d.v > (r.serie[a]?.v || 0) ? i : a), -1);
-  if (estado.periodo === "dia") r.serie.forEach((d) => (d.eje = horaCorta(parseInt(d.k, 10))));
-  grafico(r.serie, "#grafico", { pico, fmtK: estado.periodo === "dia" ? (k) => horaTxt(parseInt(k, 10)) : null });
+  let serie = r.serie, pico_ = pico;
+  if (estado.periodo === "dia") {
+    serie = horasDelDia(r.serie, estado.fechaRef === hoyISO());
+    pico_ = serie.reduce((a, d, i) => (d.v > (serie[a]?.v || 0) ? i : a), -1);
+  }
+  grafico(serie, "#grafico", { pico: pico_, fmtK: estado.periodo === "dia" ? (k) => horaTxt(parseInt(k, 10)) : null });
   $("#rep-pico").innerHTML = pico >= 0 && r.serie[pico].v > 0
     ? `${ico("trending-up")} Se vendió más ${estado.periodo === "dia" ? `a las ${horaTxt(parseInt(r.serie[pico].k, 10))}`
       : ["trimestre", "anio"].includes(estado.periodo) ? `en ${r.serie[pico].k}` : `el ${m.mejor_dia ? `${m.mejor_dia.dia.toLowerCase()} ${fechaCortaDia(m.mejor_dia.fecha)}` : r.serie[pico].k}`}: <b>${pesos(r.serie[pico].v)}</b>` : "";
@@ -241,4 +247,84 @@ function grafico(serie, sel = "#grafico", { pico = -1, alto = 240, fmtK = null }
     });
     el.addEventListener("mouseleave", () => { tip.hidden = true; cont.querySelectorAll(".barra").forEach((b) => b.classList.remove("hov")); });
   });
+}
+
+
+/* ---------------------------------------------------------------- UN DÍA POR HORAS
+ * Las horas del negocio (8 a. m.–8 p. m.) y las que tuvieron ventas por fuera; hoy, hasta la hora actual. */
+function horasDelDia(serie, esHoy = false) {
+  const con = serie.map((d, i) => (d.v > 0 ? i : -1)).filter((i) => i >= 0);
+  let h0 = Math.min(8, ...con.map((i) => i - 1)), h1 = Math.max(20, ...con.map((i) => i + 1));
+  if (esHoy) h1 = Math.max(h1, new Date().getHours());
+  h0 = Math.max(0, h0); h1 = Math.min(23, h1);
+  return serie.slice(h0, h1 + 1).map((d) => ({ ...d, eje: horaCorta(parseInt(d.k, 10)) }));
+}
+
+/* Tira con los últimos 14 días: tocar uno muestra ese día por horas. Flechas para ir más atrás. */
+async function pintarTiraDias() {
+  const caja = $("#rep-dias");
+  caja.hidden = estado.periodo !== "dia";
+  if (caja.hidden) return;
+  const sel = estado.fechaRef;
+  // la tira termina en el día elegido (o en hoy si está cerca)
+  const fin = (() => { const h = hoyISO(); const d = new Date(sel + "T12:00:00"); d.setDate(d.getDate() + 6); const f = d.toLocaleDateString("en-CA"); return f > h ? h : f; })();
+  const r = await api.dias_recientes(fin, 14);
+  const max = Math.max(...r.dias.map((d) => d.total), 1);
+  caja.innerHTML = `<button class="link rep-flecha" data-rep-mover="-7" title="Una semana antes">${ico("chevron-left")}</button>
+    ${r.dias.map((d) => `<button class="rep-dia ${d.fecha === sel ? "activo" : ""} ${d.total ? "" : "vacio"}" data-rep-dia="${d.fecha}"
+        title="${d.dia} ${fechaCortaDia(d.fecha)}: ${pesos(d.total)} · ${d.ventas} venta${d.ventas === 1 ? "" : "s"}">
+      <span class="rep-dia-b"><i style="height:${Math.max(d.total ? 6 : 0, (d.total / max) * 100)}%"></i></span>
+      <span class="rep-dia-n">${d.fecha === hoyISO() ? "Hoy" : d.dia.slice(0, 3)}</span><b>${+d.fecha.slice(8)}</b>
+      <span class="rep-dia-t">${d.total ? abreviar(d.total) : "—"}</span></button>`).join("")}
+    <button class="link rep-flecha" data-rep-mover="7" title="Una semana después" ${fin >= hoyISO() ? "disabled" : ""}>${ico("chevron-right")}</button>`;
+}
+
+function moverDiaReportes(fecha) {
+  if (fecha > hoyISO()) fecha = hoyISO();
+  estado.fechaRef = fecha;
+  $("#fecha-ref").value = fecha;
+  pintarReportes();
+}
+
+document.addEventListener("click", (e) => {
+  const d = e.target.closest("[data-rep-dia]");
+  if (d) return moverDiaReportes(d.dataset.repDia);
+  const m = e.target.closest("[data-rep-mover]");
+  if (m) { const x = new Date(estado.fechaRef + "T12:00:00"); x.setDate(x.getDate() + +m.dataset.repMover); moverDiaReportes(x.toLocaleDateString("en-CA")); }
+});
+
+/* La primera vez que se abre Reportes en el día: si hoy no se ha vendido nada, muestra el último día con ventas. */
+async function diaInicialReportes() {
+  if (estado.repDiaListo) return;
+  estado.repDiaListo = true;
+  if (estado.periodo !== "dia" || estado.fechaRef !== hoyISO()) return;
+  const r = await api.dias_recientes(hoyISO(), 1);
+  if (!r.dias[0].ventas && r.ultimo) { estado.fechaRef = r.ultimo; $("#fecha-ref").value = r.ultimo; }
+}
+
+/* ---------------------------------------------------------------- VENDER: cómo va el día (por horas) */
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#r-dia-rep")) return;
+  estado.periodo = "dia"; estado.fechaRef = hoyISO(); estado.repDiaListo = true;
+  $("#fecha-ref").value = hoyISO();
+  $$("#periodos button").forEach((x) => x.classList.toggle("activo", x.dataset.p === "dia"));
+  irA("reportes");
+});
+
+async function pintarDiaVender() {
+  const caja = $("#r-dia-graf");
+  if (rDia()) { caja.hidden = true; return; }   // registrando un día pasado
+  const r = await api.resumen("dia", hoyISO());
+  const t = r.totales;
+  caja.hidden = !t.ventas;
+  if (!t.ventas) return;
+  const serie = horasDelDia(r.serie, true);
+  const pico = serie.reduce((a, d, i) => (d.v > (serie[a]?.v || 0) ? i : a), 0);
+  const ahora = new Date().getHours();
+  const estaHora = r.serie[ahora]?.v || 0;
+  $("#r-dia-res").innerHTML = `Vas <b>${pesos(t.total)}</b> en ${t.ventas} venta${t.ventas === 1 ? "" : "s"} (${t.unidades} und.)` +
+    ` · la mejor hora: <b>${horaTxt(parseInt(serie[pico].k, 10))}</b> (${pesos(serie[pico].v)})` +
+    ` · esta hora: <b>${pesos(estaHora)}</b>`;
+  // espera a que el panel tenga ancho (recién mostrado)
+  requestAnimationFrame(() => grafico(serie, "#r-graf-horas", { pico, alto: 170, fmtK: (k) => horaTxt(parseInt(k, 10)) }));
 }
