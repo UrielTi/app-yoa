@@ -104,11 +104,14 @@ function rTab(t) {
 /* ---------------------------------------------------------------- INICIO RÁPIDO: vender + registrar */
 /* ¿Cuándo fue la venta? Hoy: «Ahora» (lo normal) o una franja que ya pasó, para lo que se anota tarde.
  * En un día pasado hay que elegir la franja (o «No sé»). */
-const FRANJAS_UI = [
+// las 4 de siempre más la de temprano (7–10) y la de la noche (9–12)
+let FRANJAS_UI = [
+  { k: "7-10", corta: "7–10", txt: "7 a. m. – 10 a. m.", desde: 7 },
   { k: "10-13", corta: "10–1", txt: "10 a. m. – 1 p. m.", desde: 10 },
-  { k: "13-15", corta: "1–3", txt: "1 – 3 p. m.", desde: 13 },
-  { k: "15-18", corta: "3–6", txt: "3 – 6 p. m.", desde: 15 },
-  { k: "18-21", corta: "6–9", txt: "6 – 9 p. m.", desde: 18 },
+  { k: "13-15", corta: "1–3", txt: "1 p. m. – 3 p. m.", desde: 13 },
+  { k: "15-18", corta: "3–6", txt: "3 p. m. – 6 p. m.", desde: 15 },
+  { k: "18-21", corta: "6–9", txt: "6 p. m. – 9 p. m.", desde: 18 },
+  { k: "21-24", corta: "9–12", txt: "9 p. m. – 12 a. m.", desde: 21 },
 ];
 function rPintarFranja() {
   const pasado = !!rDia(), h = new Date().getHours();
@@ -119,12 +122,12 @@ function rPintarFranja() {
     const activo = R.franja === f.k && (f.k !== "" || (pasado ? R.franjaNoSe : true));
     return `<button type="button" data-franja="${f.k}" ${f.nose ? "data-nose" : ""} class="${activo ? "activo" : ""}" ${futura ? "disabled title='Todavía no llega'" : `title="${esc(f.txt || "")}"`}>${f.corta}</button>`;
   }).join("");
-  const tarde = !pasado && (h >= 21 || h < 10);
+  const tarde = !pasado && h >= 21;
   $("#r-franja-caja").classList.toggle("ojo", tarde || (pasado && R.franja == null));
   $("#r-franja-txt").innerHTML = pasado
     ? (R.franja == null ? "Elige el lapso en que se vendió: así la gráfica del día queda bien." : R.franja ? `Se guarda en la franja de ${FRANJAS_UI.find((f) => f.k === R.franja).txt}` : "Se guarda sin franja (sale como registrada tarde).")
     : R.franja ? `Se guarda en la franja de ${FRANJAS_UI.find((f) => f.k === R.franja).txt}: para lo que se vendió antes y se anota ahora.`
-    : tarde ? `${ico("history")} Ya es fuera de horario: si es una venta que se olvidó anotar, elige en qué franja fue.`
+    : tarde ? `${ico("history")} Ya es de noche: si es una venta que se olvidó anotar, elige en qué franja fue (si se vendió ahora, déjalo en «Ahora»).`
     : "Si se vendió hace rato y apenas se anota (hubo bolea), elige la franja en que fue.";
 }
 

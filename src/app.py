@@ -308,39 +308,67 @@ def dinero_txt(v) -> str:
 
 
 # Franjas del día: las ventas se registran en tandas (hubo bolea y se anotan después), así que
-# la hora exacta no dice mucho; el lapso sí. Cada una con la hora que se guarda si se elige a mano.
-FRANJAS = [
-    {"k": "10-13", "etiqueta": "10 a. m. – 1 p. m.", "corta": "10–1", "desde": 10, "hasta": 13, "hora": "11:30:00"},
-    {"k": "13-15", "etiqueta": "1 – 3 p. m.", "corta": "1–3", "desde": 13, "hasta": 15, "hora": "14:00:00"},
-    {"k": "15-18", "etiqueta": "3 – 6 p. m.", "corta": "3–6", "desde": 15, "hasta": 18, "hora": "16:30:00"},
-    {"k": "18-21", "etiqueta": "6 – 9 p. m.", "corta": "6–9", "desde": 18, "hasta": 21, "hora": "19:30:00"},
-]
-FUERA_ANTES = {"k": "antes", "etiqueta": "Antes de las 10 a. m.", "corta": "antes de 10"}
-FUERA_DESPUES = {"k": "despues", "etiqueta": "Después de las 9 p. m. (registradas tarde)", "corta": "después de 9"}
+# la hora exacta no dice mucho; el lapso sí. Las 4 de siempre (10 a. m.–9 p. m.) y, si se vende
+# más temprano o más tarde, bloques de 3 horas hacia atrás (7–10, 4–7…) o hacia adelante (9–12).
+FRANJAS_BASE = [(10, 13), (13, 15), (15, 18), (18, 21)]
+ABRE, CIERRA = 10, 21
+
+
+def _hora_txt(h: int) -> str:
+    h %= 24
+    return "12 a. m." if h == 0 else f"{h} a. m." if h < 12 else "12 m." if h == 12 else f"{h - 12} p. m."
+
+
+def _corta(h: int) -> str:
+    h %= 24
+    return "12" if h in (0, 12) else str(h if h < 12 else h - 12)
+
+
+def franja_info(a: int, b: int) -> dict:
+    return {"k": f"{a}-{b}", "desde": a, "hasta": b, "etiqueta": f"{_hora_txt(a)} – {_hora_txt(b)}",
+            "corta": f"{_corta(a)}–{_corta(b)}", "hora": f"{(a * 60 + (b - a) * 30) // 60:02d}:{(a * 60 + (b - a) * 30) % 60:02d}:00",
+            "extra": (a, b) not in FRANJAS_BASE}
+
+
+def franja_rango(h: int) -> tuple:
+    """Hora (0–23) → (desde, hasta) de su franja."""
+    for a, b in FRANJAS_BASE:
+        if a <= h < b:
+            return a, b
+    if h >= CIERRA:   # de noche, de a 3 horas: 9–12
+        a = CIERRA + 3 * ((h - CIERRA) // 3)
+        return a, min(a + 3, 24)
+    b = ABRE - 3 * ((ABRE - 1 - h) // 3)   # temprano, de a 3 horas hacia atrás: 7–10, 4–7, 1–4, 0–1
+    return max(b - 3, 0), b
 
 
 def franja_de(fecha: str) -> str:
-    """«2026-12-24T14:20:00» → «13-15». Fuera del horario: «antes» o «despues»."""
+    """«2026-12-24T14:20:00» → «13-15»; «…T07:40» → «7-10»; «…T22:10» → «21-24»."""
     try:
         h = int(str(fecha)[11:13])
     except ValueError:
-        return "despues"
-    for f in FRANJAS:
-        if f["desde"] <= h < f["hasta"]:
-            return f["k"]
-    return "antes" if h < FRANJAS[0]["desde"] else "despues"
+        h = 12
+    return "%d-%d" % franja_rango(h)
+
+
+def franjas_validas() -> dict:
+    """Todas las franjas que se pueden elegir al anotar una venta tarde."""
+    rangos = {franja_rango(h) for h in range(24)}
+    return {f"{a}-{b}": franja_info(a, b) for a, b in sorted(rangos)}
 
 
 def por_franjas(ventas) -> list:
-    """Suma de las ventas por franja. Las de fuera del horario salen solo si hay."""
+    """Suma de las ventas por franja: las 4 de siempre y las de más temprano o más tarde si hubo ventas."""
     tot = {}
     for v in ventas:
         x = tot.setdefault(franja_de(v["fecha"]), [0.0, 0])
         x[0] += v["total"]; x[1] += 1
+    rangos = set(FRANJAS_BASE) | {tuple(map(int, k.split("-"))) for k in tot}
     out = []
-    for f in ([FUERA_ANTES] if "antes" in tot else []) + FRANJAS + ([FUERA_DESPUES] if "despues" in tot else []):
+    for a, b in sorted(rangos):
+        f = franja_info(a, b)
         t, n = tot.get(f["k"], [0, 0])
-        out.append({"k": f["k"], "etiqueta": f["etiqueta"], "corta": f["corta"], "total": round(t, 2), "ventas": n})
+        out.append({**f, "total": round(t, 2), "ventas": n})
     return out
 
 
@@ -363,7 +391,7 @@ def fecha_con_franja(dia: str | None, franja: str | None) -> str:
     Sin franja, como siempre (ahora, o ese día a la hora actual)."""
     if not franja:
         return fecha_registro(dia)
-    f = next((x for x in FRANJAS if x["k"] == franja), None)
+    f = franjas_validas().get(str(franja))
     if not f:
         raise ValueError("Esa franja no existe")
     d = dt.date.fromisoformat(str(dia)[:10]) if dia else dt.date.today()
