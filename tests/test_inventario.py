@@ -1082,3 +1082,25 @@ class TestRegistrosYReportes(Base):
         self.assertTrue(any("precio $15.000 → $16.000" in c["texto"] for c in hoy["cambios"]))
         self.assertEqual(ay["ingresos"][0]["cantidad"], 4)
         self.assertEqual(self.api.listar_productos("")[0]["stock"], 8)
+
+
+class TestFranjas(Base):
+    def test_franja_de_cada_hora(self):
+        self.assertEqual([app.franja_de(f"2026-12-24T{h:02d}:10:00") for h in (9, 10, 12, 13, 15, 17, 18, 20, 21)],
+                         ["antes", "10-13", "10-13", "13-15", "15-18", "15-18", "18-21", "18-21", "despues"])
+
+    def test_venta_anotada_tarde_queda_en_su_franja(self):
+        a = self.producto("Vidrio", ["A15"], stock=10)
+        ayer = (app.dt.date.today() - app.dt.timedelta(days=1)).isoformat()
+        r = self.api.rapido_registrar_venta([{"origen": "principal", "id": a, "precio": 15000}], "Efectivo", fecha=ayer, franja="13-15")
+        self.assertTrue(r["ok"])
+        with app.conectar_rapido() as rc:
+            self.assertEqual(rc.execute("SELECT fecha FROM ventas WHERE id=?", (r["id"],)).fetchone()[0], f"{ayer}T14:00:00")
+        fr = {f["k"]: f for f in self.api.resumen("dia", ayer)["franjas"]}
+        self.assertEqual((fr["13-15"]["total"], fr["13-15"]["ventas"]), (15000, 1))
+        self.assertNotIn("despues", fr)
+        # una franja que no existe, o que hoy todavía no llega, no se acepta
+        self.assertFalse(self.api.rapido_registrar_venta([{"origen": "principal", "id": a, "precio": 15000}], "Efectivo", franja="9-10")["ok"])
+        with mock.patch.object(app.dt, "datetime", wraps=app.dt.datetime) as fake:
+            fake.now.return_value = app.dt.datetime.combine(app.dt.date.today(), app.dt.time(11, 0))
+            self.assertFalse(self.api.rapido_registrar_venta([{"origen": "principal", "id": a, "precio": 15000}], "Efectivo", franja="18-21")["ok"])

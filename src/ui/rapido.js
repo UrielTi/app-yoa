@@ -102,7 +102,34 @@ function rTab(t) {
 }
 
 /* ---------------------------------------------------------------- INICIO RÁPIDO: vender + registrar */
+/* ¿Cuándo fue la venta? Hoy: «Ahora» (lo normal) o una franja que ya pasó, para lo que se anota tarde.
+ * En un día pasado hay que elegir la franja (o «No sé»). */
+const FRANJAS_UI = [
+  { k: "10-13", corta: "10–1", txt: "10 a. m. – 1 p. m.", desde: 10 },
+  { k: "13-15", corta: "1–3", txt: "1 – 3 p. m.", desde: 13 },
+  { k: "15-18", corta: "3–6", txt: "3 – 6 p. m.", desde: 15 },
+  { k: "18-21", corta: "6–9", txt: "6 – 9 p. m.", desde: 18 },
+];
+function rPintarFranja() {
+  const pasado = !!rDia(), h = new Date().getHours();
+  if (R.franjaModo !== pasado) { R.franja = pasado ? null : ""; R.franjaModo = pasado; }
+  const ops = [...(pasado ? [] : [{ k: "", corta: "Ahora" }]), ...FRANJAS_UI, ...(pasado ? [{ k: "", corta: "No sé", nose: true }] : [])];
+  $("#r-franja").innerHTML = ops.map((f) => {
+    const futura = !pasado && f.desde != null && h < f.desde;
+    const activo = R.franja === f.k && (f.k !== "" || (pasado ? R.franjaNoSe : true));
+    return `<button type="button" data-franja="${f.k}" ${f.nose ? "data-nose" : ""} class="${activo ? "activo" : ""}" ${futura ? "disabled title='Todavía no llega'" : `title="${esc(f.txt || "")}"`}>${f.corta}</button>`;
+  }).join("");
+  const tarde = !pasado && (h >= 21 || h < 10);
+  $("#r-franja-caja").classList.toggle("ojo", tarde || (pasado && R.franja == null));
+  $("#r-franja-txt").innerHTML = pasado
+    ? (R.franja == null ? "Elige el lapso en que se vendió: así la gráfica del día queda bien." : R.franja ? `Se guarda en la franja de ${FRANJAS_UI.find((f) => f.k === R.franja).txt}` : "Se guarda sin franja (sale como registrada tarde).")
+    : R.franja ? `Se guarda en la franja de ${FRANJAS_UI.find((f) => f.k === R.franja).txt}: para lo que se vendió antes y se anota ahora.`
+    : tarde ? `${ico("history")} Ya es fuera de horario: si es una venta que se olvidó anotar, elige en qué franja fue.`
+    : "Si se vendió hace rato y apenas se anota (hubo bolea), elige la franja en que fue.";
+}
+
 async function rInicio() {
+  rPintarFranja();
   await rBuscar();
   rPintarCarrito();
   const dia = (await api.rapido_registro("dia", rDia() || hoyISO())).dias[0];
@@ -272,15 +299,22 @@ async function rCobrar() {
   }
   const { subtotal, descuento } = rTotales();
   if (descuento >= subtotal) { $("#r-desc-monto").focus(); return aviso("El descuento debe ser menor que el total", true); }
+  if (R.franja == null) {   // día pasado: que diga en qué lapso fue (o «No sé»)
+    $("#r-franja").classList.add("falta");
+    return aviso("Elige en qué franja fue la venta (o «No sé»)", true);
+  }
   const r = await api.rapido_registrar_venta(R.carrito.map(({ origen, id, precio, cantidad }) => ({ origen, id, precio, cantidad })),
-    metodo, descuento, $("#r-nota").value, rDia());
+    metodo, descuento, $("#r-nota").value, rDia(), R.franja || "");
   if (!r.ok) return aviso(r.error, true);
+  const franjaTxt = R.franja ? ` · franja ${FRANJAS_UI.find((f) => f.k === R.franja).corta}` : "";
+  if (!rDia()) R.franja = "";   // hoy vuelve a «Ahora»; en un día pasado se queda (suelen ser varias del mismo lapso)
+  rPintarFranja();
   R.carrito.length = 0;   // vacía el carrito del modo actual (hoy o día pasado)
   $("#r-nota").value = "";
   rDescuento(false);
   rMetodo(null);
   R.nuevas.add(`r${r.id}`);
-  aviso(`Venta rápida #${r.id} · ${dinero(r.total)}${rDia() ? ` · guardada el ${fechaDia(rDia()).toLowerCase()}` : ""}`);
+  aviso(`Venta rápida #${r.id} · ${dinero(r.total)}${rDia() ? ` · guardada el ${fechaDia(rDia()).toLowerCase()}` : ""}${franjaTxt}`);
   refrescar();
   if (metodo !== "Efectivo") pedirComprobante(r.id, r.total, metodo, "rapido");
 }
@@ -852,6 +886,15 @@ function enlazarRapido() {
     else return;
     rPrevia();
     $("#r-reg-nombre").focus();
+  });
+
+  $("#r-franja").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-franja]");
+    if (!b || b.disabled) return;
+    R.franja = b.dataset.franja;
+    R.franjaNoSe = b.hasAttribute("data-nose");
+    $("#r-franja").classList.remove("falta");
+    rPintarFranja();
   });
 
   // anular, ver o pedir comprobante (en cualquier lista de ventas rápidas: Rápido, Ventas…)

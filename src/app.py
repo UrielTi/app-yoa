@@ -307,7 +307,44 @@ def dinero_txt(v) -> str:
     return "$" + f"{round(float(v or 0)):,}".replace(",", ".")
 
 
-def fecha_registro(dia: str | None) -> str:
+# Franjas del día: las ventas se registran en tandas (hubo bolea y se anotan después), así que
+# la hora exacta no dice mucho; el lapso sí. Cada una con la hora que se guarda si se elige a mano.
+FRANJAS = [
+    {"k": "10-13", "etiqueta": "10 a. m. – 1 p. m.", "corta": "10–1", "desde": 10, "hasta": 13, "hora": "11:30:00"},
+    {"k": "13-15", "etiqueta": "1 – 3 p. m.", "corta": "1–3", "desde": 13, "hasta": 15, "hora": "14:00:00"},
+    {"k": "15-18", "etiqueta": "3 – 6 p. m.", "corta": "3–6", "desde": 15, "hasta": 18, "hora": "16:30:00"},
+    {"k": "18-21", "etiqueta": "6 – 9 p. m.", "corta": "6–9", "desde": 18, "hasta": 21, "hora": "19:30:00"},
+]
+FUERA_ANTES = {"k": "antes", "etiqueta": "Antes de las 10 a. m.", "corta": "antes de 10"}
+FUERA_DESPUES = {"k": "despues", "etiqueta": "Después de las 9 p. m. (registradas tarde)", "corta": "después de 9"}
+
+
+def franja_de(fecha: str) -> str:
+    """«2026-12-24T14:20:00» → «13-15». Fuera del horario: «antes» o «despues»."""
+    try:
+        h = int(str(fecha)[11:13])
+    except ValueError:
+        return "despues"
+    for f in FRANJAS:
+        if f["desde"] <= h < f["hasta"]:
+            return f["k"]
+    return "antes" if h < FRANJAS[0]["desde"] else "despues"
+
+
+def por_franjas(ventas) -> list:
+    """Suma de las ventas por franja. Las de fuera del horario salen solo si hay."""
+    tot = {}
+    for v in ventas:
+        x = tot.setdefault(franja_de(v["fecha"]), [0.0, 0])
+        x[0] += v["total"]; x[1] += 1
+    out = []
+    for f in ([FUERA_ANTES] if "antes" in tot else []) + FRANJAS + ([FUERA_DESPUES] if "despues" in tot else []):
+        t, n = tot.get(f["k"], [0, 0])
+        out.append({"k": f["k"], "etiqueta": f["etiqueta"], "corta": f["corta"], "total": round(t, 2), "ventas": n})
+    return out
+
+
+def fecha_registro(dia: str | None, franja: str | None = None) -> str:
     """Fecha y hora para guardar algo hecho otro día (ventas que no se alcanzaron a registrar).
     Vacío = ahora. Con «2026-12-22» = ese día a la hora actual. Nunca un día futuro."""
     if not dia:
@@ -319,6 +356,22 @@ def fecha_registro(dia: str | None) -> str:
     if d > dt.date.today():
         raise ValueError("No se puede registrar en un día que todavía no llega")
     return f"{d.isoformat()}T{dt.datetime.now():%H:%M:%S}"
+
+
+def fecha_con_franja(dia: str | None, franja: str | None) -> str:
+    """Fecha de una venta que se anota tarde: el día (hoy si viene vacío) a la hora de la franja elegida.
+    Sin franja, como siempre (ahora, o ese día a la hora actual)."""
+    if not franja:
+        return fecha_registro(dia)
+    f = next((x for x in FRANJAS if x["k"] == franja), None)
+    if not f:
+        raise ValueError("Esa franja no existe")
+    d = dt.date.fromisoformat(str(dia)[:10]) if dia else dt.date.today()
+    if d > dt.date.today():
+        raise ValueError("No se puede registrar en un día que todavía no llega")
+    if d == dt.date.today() and dt.datetime.now().hour < f["desde"]:
+        raise ValueError(f"La franja de {f['etiqueta']} todavía no llega hoy")
+    return f"{d.isoformat()}T{f['hora']}"
 
 
 def normalizar(s: str) -> str:
@@ -1150,12 +1203,13 @@ class Api:
         tot["rapido"] = {"ventas": r_ventas, "total": round(r_total, 2), "sin_costo": rap["sin_costo"],
                          "venta_sin_costo": round(rap["venta_sin_costo"], 2)}
         serie = [{"k": e, "v": round(serie_raw.get(c, 0) or 0, 2)} for c, e in zip(claves, etiquetas)]
+        franjas = por_franjas(self._ventas_todas(desde, hasta) if con_rapido else [])
         tot["unidades"] = unidades
         # la ganancia solo con lo que tiene precio proveedor (sin inventar el costo de lo rápido)
         tot["ganancia"] = round(tot["total"] - rap["venta_sin_costo"] - tot["costo"], 2)
         tot["ticket"] = round(tot["total"] / tot["ventas"], 2) if tot["ventas"] else 0
         return {"periodo": periodo, "etiqueta": etiqueta, "desde": desde, "hasta": hasta,
-                "totales": tot, "serie": serie, "top": top, "por_metodo": por_metodo}
+                "totales": tot, "serie": serie, "franjas": franjas, "top": top, "por_metodo": por_metodo}
 
     # ================================================================ MÉTRICAS, META Y SUGERENCIAS
     def _ventas_todas(self, desde, hasta):
@@ -1243,7 +1297,7 @@ class Api:
         mejor_dia = max(por_fecha.items(), key=lambda x: x[1]) if por_fecha else None
         return {
             "etiqueta": etiqueta, "desde": desde, "hasta": hasta, "total": round(total, 2), "ventas": len(ventas),
-            "horas": horas, "semana": semana,
+            "horas": horas, "semana": semana, "franjas": por_franjas(ventas),
             "franja": {"desde": franja, "hasta": franja + 2,
                        "total": round(horas[franja]["total"] + horas[franja + 1]["total"], 2)} if franja is not None else None,
             "mejor_dia": {"fecha": mejor_dia[0].isoformat(), "dia": DIAS_SEMANA[mejor_dia[0].weekday()],
@@ -1752,11 +1806,13 @@ class Api:
             rc.execute("UPDATE productos SET activo=0, actualizado=? WHERE id=?", (ahora(), int(rid)))
         return {"ok": True}
 
-    def rapido_registrar_venta(self, items: list, metodo: str = "", descuento: float = 0, nota: str = "", fecha: str = ""):
+    def rapido_registrar_venta(self, items: list, metodo: str = "", descuento: float = 0, nota: str = "", fecha: str = "",
+                               franja: str = ""):
         """Venta rápida: cada línea trae {origen, id, precio, cantidad=1}. El precio se puede cambiar.
-        Con `fecha` («2026-12-22») queda en ese día: para ventas que no se alcanzaron a registrar."""
+        Con `fecha` («2026-12-22») queda en ese día: para ventas que no se alcanzaron a registrar.
+        Con `franja` («15-18») queda en ese lapso del día: para lo que se anota tarde."""
         try:
-            cuando = fecha_registro(fecha)
+            cuando = fecha_con_franja(fecha, franja)
         except ValueError as e:
             return {"ok": False, "error": str(e)}
         if not items:

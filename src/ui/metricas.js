@@ -38,15 +38,13 @@ async function pintarReportes() {
 
   // gráfico principal: el pico resaltado
   const pico = r.serie.reduce((a, d, i) => (d.v > (r.serie[a]?.v || 0) ? i : a), -1);
-  let serie = r.serie, pico_ = pico;
-  if (estado.periodo === "dia") {
-    serie = horasDelDia(r.serie, estado.fechaRef === hoyISO());
-    pico_ = serie.reduce((a, d, i) => (d.v > (serie[a]?.v || 0) ? i : a), -1);
-  }
-  grafico(serie, "#grafico", { pico: pico_, fmtK: estado.periodo === "dia" ? (k) => horaTxt(parseInt(k, 10)) : null });
-  $("#rep-pico").innerHTML = pico >= 0 && r.serie[pico].v > 0
-    ? `${ico("trending-up")} Se vendió más ${estado.periodo === "dia" ? `a las ${horaTxt(parseInt(r.serie[pico].k, 10))}`
-      : ["trimestre", "anio"].includes(estado.periodo) ? `en ${r.serie[pico].k}` : `el ${m.mejor_dia ? `${m.mejor_dia.dia.toLowerCase()} ${fechaCortaDia(m.mejor_dia.fecha)}` : r.serie[pico].k}`}: <b>${pesos(r.serie[pico].v)}</b>` : "";
+  const diario = estado.periodo === "dia";
+  const serie = diario ? serieFranjas(r.franjas) : r.serie;
+  const pico_ = serie.reduce((a, d, i) => (d.v > (serie[a]?.v || 0) ? i : a), -1);
+  grafico(serie, "#grafico", { pico: pico_, fmtK: diario ? (k) => serie.find((d) => d.k === k)?.nombre || k : null });
+  $("#rep-pico").innerHTML = pico_ >= 0 && serie[pico_].v > 0
+    ? `${ico("trending-up")} Se vendió más ${diario ? `de ${serie[pico_].nombre}`
+      : ["trimestre", "anio"].includes(estado.periodo) ? `en ${r.serie[pico].k}` : `el ${m.mejor_dia ? `${m.mejor_dia.dia.toLowerCase()} ${fechaCortaDia(m.mejor_dia.fecha)}` : r.serie[pico].k}`}: <b>${pesos(serie[pico_].v)}</b>` : "";
   pintarCuando(m);
   pintarMeta(meta);
   pintarTipos(m.tipos);
@@ -61,15 +59,12 @@ function pintarCuando(m) {
   $("#rep-dias-sem").hidden = diario;           // en un día el gráfico principal ya es por hora
   $("#rep-cuando").classList.toggle("uno", diario);
   if (!m.total) return;
-  // horas con movimiento (de la primera a la última con ventas, para que no salgan 24 barras vacías)
-  const con = m.horas.filter((h) => h.total > 0);
-  const h0 = Math.max(0, Math.min(...con.map((h) => h.h)) - 1), h1 = Math.min(23, Math.max(...con.map((h) => h.h)) + 1);
-  const horas = m.horas.slice(h0, h1 + 1);
-  const pH = horas.reduce((a, h, i) => (h.total > horas[a].total ? i : a), 0);
-  if (!diario) {
-    grafico(horas.map((h) => ({ k: horaTxt(h.h), eje: horaCorta(h.h), v: h.total })), "#graf-horas", { pico: pH, alto: 160 });
-  } else $("#graf-horas").innerHTML = "";
-  $("#txt-horas").innerHTML = m.franja ? `La franja con más ventas es de <b>${horaTxt(m.franja.desde)} a ${horaTxt(m.franja.hasta)}</b> (${pesos(m.franja.total)}, ${Math.round((m.franja.total / m.total) * 100)}% del periodo).` : "";
+  // por franjas del día (las ventas se anotan en tandas: cuenta el lapso, no la hora exacta)
+  const fr = serieFranjas(m.franjas);
+  const pF = fr.reduce((a, d, i) => (d.v > fr[a].v ? i : a), 0);
+  if (!diario) grafico(fr, "#graf-horas", { pico: pF, alto: 160, fmtK: (k) => fr.find((d) => d.k === k)?.nombre || k });
+  else $("#graf-horas").innerHTML = "";
+  $("#txt-horas").innerHTML = fr[pF]?.v ? `La franja con más ventas es la de <b>${fr[pF].nombre}</b> (${pesos(fr[pF].v)}, ${Math.round((fr[pF].v / m.total) * 100)}% del periodo).` : "";
   if (diario) return;
   const pS = m.semana.reduce((a, d, i) => (d.promedio > m.semana[a].promedio ? i : a), 0);
   grafico(m.semana.map((d) => ({ k: d.dia.slice(0, 3), v: d.promedio })), "#graf-semana", { pico: pS, alto: 160 });
@@ -250,6 +245,11 @@ function grafico(serie, sel = "#grafico", { pico = -1, alto = 240, fmtK = null }
 }
 
 
+/* Franjas (10–1, 1–3, 3–6, 6–9 y, si hay, fuera de horario) como serie para la gráfica de barras. */
+function serieFranjas(fr) {
+  return (fr || []).map((f) => ({ k: f.k, eje: f.corta, nombre: `${f.etiqueta}${f.ventas ? ` · ${f.ventas} venta${f.ventas === 1 ? "" : "s"}` : ""}`, v: f.total }));
+}
+
 /* ---------------------------------------------------------------- UN DÍA POR HORAS
  * Las horas del negocio (8 a. m.–8 p. m.) y las que tuvieron ventas por fuera; hoy, hasta la hora actual. */
 function horasDelDia(serie, esHoy = false) {
@@ -318,13 +318,13 @@ async function pintarDiaVender() {
   const t = r.totales;
   caja.hidden = !t.ventas;
   if (!t.ventas) return;
-  const serie = horasDelDia(r.serie, true);
+  const serie = serieFranjas(r.franjas);
   const pico = serie.reduce((a, d, i) => (d.v > (serie[a]?.v || 0) ? i : a), 0);
-  const ahora = new Date().getHours();
-  const estaHora = r.serie[ahora]?.v || 0;
+  const h = new Date().getHours();
+  const actual = r.franjas.find((f) => { const [a, b] = f.k.split("-").map(Number); return h >= a && h < b; });
   $("#r-dia-res").innerHTML = `Vas <b>${pesos(t.total)}</b> en ${t.ventas} venta${t.ventas === 1 ? "" : "s"} (${t.unidades} und.)` +
-    ` · la mejor hora: <b>${horaTxt(parseInt(serie[pico].k, 10))}</b> (${pesos(serie[pico].v)})` +
-    ` · esta hora: <b>${pesos(estaHora)}</b>`;
+    ` · la mejor franja: <b>${serie[pico].nombre}</b> (${pesos(serie[pico].v)})` +
+    (actual ? ` · esta franja (${actual.etiqueta}): <b>${pesos(actual.total)}</b>` : "");
   // espera a que el panel tenga ancho (recién mostrado)
-  requestAnimationFrame(() => grafico(serie, "#r-graf-horas", { pico, alto: 170, fmtK: (k) => horaTxt(parseInt(k, 10)) }));
+  requestAnimationFrame(() => grafico(serie, "#r-graf-horas", { pico, alto: 170, fmtK: (k) => serie.find((d) => d.k === k)?.nombre || k }));
 }
