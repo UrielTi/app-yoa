@@ -9,12 +9,14 @@
 <body>
 <aside class="nav">
   <div class="marca">Inventario</div>
+  <button data-vista="rapido" data-ico="zap" class="nav-rapido" title="Modo rápido: registrar y vender al instante (Alt+R)">Rápido</button>
   <button data-vista="inicio" class="activo" data-ico="house">Inicio</button>
   <button data-vista="inventario" data-ico="package">Inventario</button>
   <button data-vista="ventas" data-ico="shopping-cart">Ventas</button>
+  <button data-vista="proveedores" data-ico="truck">Proveedores</button>
   <button data-vista="reportes" data-ico="chart-column">Reportes</button>
   <button data-vista="registros" data-ico="clipboard-list">Registros</button>
-  <button data-vista="rapido" data-ico="zap" class="nav-rapido" title="Modo rápido: registrar y vender sin cantidades (base aparte)">Rápido</button>
+  <button data-vista="anotaciones" data-ico="notebook-pen" title="Qué le sirve y qué no a cada marca o modelo">Anotaciones</button>
   <div class="nav-pie">
     <button id="abrir-movil" data-ico="smartphone">Celular</button>
     <button id="tema" title="Cambiar tema" data-ico="sun-moon">Tema</button>
@@ -42,6 +44,7 @@
     </div>
     <div id="ficha-inicio"></div>
 
+    <div id="ini-avisos"></div>
     <div class="tarjetas" id="kpis"></div>
     <div class="panel panel-apartados" id="ini-apartados-panel" hidden><h2 class="con-accion" data-ico="bookmark">Apartados pendientes <span class="sub-h2">· productos guardados que el cliente aún no ha terminado de pagar</span></h2><ul class="lista apartados" id="ini-apartados"></ul></div>
     <div class="grid3">
@@ -85,6 +88,7 @@
   <!-- VENTAS -->
   <section id="v-ventas" class="vista">
     <header><h1>Ventas</h1>
+      <button id="v-gastos" data-ico="wallet" title="Anotar plata que se gastó hoy (se resta del día)">Gastos del día <span class="insignia gasto" id="badge-gastos" hidden></span></button>
       <button id="extraer-ventas" data-ico="arrow-down-to-line" title="Pasar al historial las ventas hechas en Rápido">Extraer ventas de Rápido <span class="insignia" id="badge-ventas" hidden></span></button></header>
     <div class="grid2 ventas">
       <div class="panel">
@@ -124,7 +128,7 @@
       <div>
       <div class="panel panel-apartados" id="v-apartados-panel" hidden><h2 class="con-accion" data-ico="bookmark">Apartados pendientes</h2><ul class="lista apartados" id="v-apartados"></ul></div>
       <div class="panel">
-        <h2 class="con-accion">Historial <button class="link" id="actualizar-hist" title="Volver a cargar el historial (comprobantes recién enviados)" data-ico="refresh-cw">Actualizar</button></h2>
+        <h2 class="con-accion"><span>Historial <span class="sub-h2">· <span class="txt-rapido">en naranja</span>: hechas en Rápido, aún sin pasar</span></span> <button class="link" id="actualizar-hist" title="Volver a cargar el historial (comprobantes recién enviados)" data-ico="refresh-cw">Actualizar</button></h2>
         <input class="buscar" id="buscar-hist" placeholder="Buscar por producto, método (nequi), nota, fecha (2026-12) o #id…">
         <ul class="lista historial" id="historial"></ul>
       </div>
@@ -136,7 +140,7 @@
   <section id="v-rapido" class="vista">
     <header>
       <h1 class="rapido-tit" data-ico="zap">Rápido</h1>
-      <span class="r-aparte" title="Lo que hagas aquí no cambia el inventario principal hasta que lo extraigas desde Inventario o Ventas">Base aparte · no cambia tu inventario</span>
+      <span class="r-aparte" title="Las ventas quedan en Rápido hasta pasarlas a Ventas. Lo que ya está en el inventario descuenta su stock al venderlo.">Base aparte · lo del inventario descuenta su stock</span>
     </header>
     <div class="segmentado r-tabs" id="r-tabs">
       <button data-t="inicio" class="activo">Inicio rápido</button>
@@ -145,6 +149,7 @@
       <button data-t="metricas">Métricas rápidas</button>
     </div>
     <div class="r-pend" id="r-pend" hidden></div>
+    <div id="r-descontar"></div>
 
     <div class="r-tab activa" id="rt-inicio">
       <div class="grid2 ventas" id="rt-venta">
@@ -184,7 +189,6 @@
           </div>
           <div class="desglose" id="r-desglose" hidden><span>Subtotal <b id="r-subtotal"></b></span><span>Descuento <b id="r-desc"></b></span></div>
           <div class="total-fila"><span>Total</span><strong id="r-total">$0</strong></div>
-          <div class="r-todo-inv" id="r-todo-inv" hidden></div>
           <button class="primario ancho" id="r-cobrar">Registrar venta</button>
           <button class="btn-apartado" id="r-apartar" data-ico="bookmark" title="El cliente abona una parte y el producto queda guardado aquí">Procesar apartado <span>· el cliente abona una parte</span></button>
         </div>
@@ -212,7 +216,8 @@
             <p class="meta">Solo nombre y precio: escríbelo como salga, se corrige solo y detecta el tipo y las referencias a las que sirve. <b>Añadir al carrito</b> lo registra y lo pone en la venta. Si sabes el precio proveedor, ponlo de una vez; si no, se pone al pasarlo al inventario principal.</p>
           </div>
           <div class="panel panel-apartados" id="r-apartados-panel" hidden><h2 class="con-accion" data-ico="bookmark">Apartados pendientes</h2><ul class="lista apartados" id="r-apartados"></ul></div>
-          <div class="panel"><h2><span id="r-hoy-tit">Ventas de hoy</span> <span class="sub-h2" id="r-hoy-total"></span></h2><ul class="lista historial" id="r-hoy"></ul></div>
+          <div class="panel"><h2 class="con-accion"><span><span id="r-hoy-tit">Ventas de hoy</span> <span class="sub-h2" id="r-hoy-total"></span></span>
+            <button class="link" id="r-gastos" data-ico="wallet" title="Anotar plata que se gastó este día (se resta del día)">Gastos <span class="insignia gasto" id="r-badge-gastos" hidden></span></button></h2><ul class="lista historial" id="r-hoy"></ul></div>
         </div>
       </div>
     </div>
@@ -264,6 +269,59 @@
         <table class="tabla-dias"><thead><tr><th>Día</th><th class="n">Ventas</th><th></th><th class="n">Total</th></tr></thead><tbody id="r-por-dia"></tbody></table></div>
       <p class="meta r-met-pend" id="r-met-pend"></p>
     </div>
+  </section>
+
+  <!-- PROVEEDORES: facturas de compra, deudas y lo invertido -->
+  <section id="v-proveedores" class="vista">
+    <header>
+      <h1>Proveedores</h1>
+      <div class="segmentado" id="pv-periodos">
+        <button data-p="dia">Día</button>
+        <button data-p="semana">Semana</button>
+        <button data-p="mes" class="activo">Mes</button>
+        <button data-p="trimestre">Trimestre</button>
+        <button data-p="anio">Año</button>
+      </div>
+      <input type="date" id="pv-fecha">
+      <button class="primario" id="pv-nueva" data-ico="plus">Registrar factura</button>
+    </header>
+    <div class="panel pv-deudas" id="pv-deudas"></div>
+    <h2 class="etiqueta-periodo" id="pv-etiqueta"></h2>
+    <div class="tarjetas" id="pv-kpis"></div>
+    <div class="grid2">
+      <div class="panel"><h2>A quién se le compró</h2><div id="pv-por-prov"></div></div>
+      <div class="panel"><h2>Qué se compró</h2><div id="pv-por-cat"></div></div>
+    </div>
+    <div class="panel" style="margin-top:16px">
+      <h2 class="con-accion"><span>Facturas del periodo</span><input class="buscar" id="pv-buscar" placeholder="Buscar proveedor, lo que se compró o # de factura…"></h2>
+      <ul class="lista facturas" id="pv-facturas"></ul>
+    </div>
+  </section>
+
+  <!-- ANOTACIONES: qué le sirve y qué no a cada marca o modelo -->
+  <section id="v-anotaciones" class="vista">
+    <header>
+      <h1>Anotaciones</h1>
+      <input class="buscar" id="an-buscar" placeholder="Buscar modelo o producto…  ej.: A16, vidrio A15">
+    </header>
+    <form class="panel an-form" id="an-form" autocomplete="off">
+      <h2 data-ico="notebook-pen">Nueva anotación <span class="sub-h2">· ej.: el vidrio del A15 le sirve al A16</span></h2>
+      <div class="an-fila">
+        <div class="campo"><label for="an-producto">Producto</label><input id="an-producto" placeholder="Ej.: vidrio A15, estuche 360 Y9"></div>
+        <div class="an-sirve segmentado" id="an-sirve">
+          <button type="button" data-s="1" class="activo" data-ico="check">Sí le sirve a</button>
+          <button type="button" data-s="0" data-ico="x">NO le sirve a</button>
+        </div>
+        <div class="campo"><label for="an-modelos">Marcas o modelos</label><input id="an-modelos" placeholder="Ej.: A16, A17, Moto G24"></div>
+      </div>
+      <div class="an-fila">
+        <div class="campo an-nota"><label for="an-nota">Nota <span class="meta">(opcional)</span></label><input id="an-nota" placeholder="Ej.: queda un poco corto en los bordes"></div>
+        <button class="primario" type="submit" id="an-guardar" data-ico="check">Guardar</button>
+        <button type="button" class="link" id="an-cancelar" hidden>Cancelar</button>
+      </div>
+      <p class="error" id="an-error"></p>
+    </form>
+    <div id="an-lista"></div>
   </section>
 
   <!-- REPORTES -->
@@ -441,6 +499,13 @@
   </form>
 </dialog>
 <!-- Unificar: el producto que se acaba de registrar ya se vendía en Rápido -->
+<dialog id="modal-libre">
+  <h2 id="ml-titulo"></h2>
+  <div id="ml-cuerpo"></div>
+  <p class="error" id="ml-error"></p>
+  <div class="acciones" id="ml-acciones"></div>
+</dialog>
+
 <dialog id="modal-unificar">
   <h2 data-ico="merge">Este producto ya existe en Rápido</h2>
   <p id="un-texto"></p>
@@ -471,5 +536,6 @@
 <script src="rapido.js"></script>
 <script src="apartados.js"></script>
 <script src="metricas.js"></script>
+<script src="extras.js"></script>
 </body>
 </html>

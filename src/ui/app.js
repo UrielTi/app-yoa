@@ -211,12 +211,13 @@ function irA(vista) {
   $$(".nav button[data-vista]").forEach((b) => b.classList.toggle("activo", b.dataset.vista === vista));
   $$(".vista").forEach((v) => v.classList.toggle("activa", v.id === "v-" + vista));
   refrescar();
-  const foco = { inventario: "#buscar-prod", ventas: "#buscar-venta", rapido: R.tab === "inicio" ? "#r-buscar" : null }[vista];
+  const foco = { inventario: "#buscar-prod", ventas: "#buscar-venta", rapido: R.tab === "inicio" ? "#r-buscar" : null, anotaciones: "#an-buscar" }[vista];
   if (foco) $(foco).focus();
 }
 
 async function refrescar() {
-  const tareas = { inicio: pintarInicio, inventario: pintarInventario, registros: pintarRegistros, ventas: pintarVentas, reportes: pintarReportes, rapido: pintarRapido };
+  const tareas = { inicio: pintarInicio, inventario: pintarInventario, registros: pintarRegistros, ventas: pintarVentas, reportes: pintarReportes, rapido: pintarRapido,
+    proveedores: pintarProveedores, anotaciones: pintarAnotaciones };
   cargarListas();
   actualizarPendientes();
   await tareas[estado.vista]();
@@ -228,10 +229,18 @@ async function pintarInicio() {
   const t = await api.tablero();
   $("#hoy").textContent = new Date().toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const k = (titulo, v, d) => `<div class="tarjeta"><div class="t">${titulo}</div><div class="v">${v}</div><div class="d">${d}</div></div>`;
+  // lo de Rápido (aún sin pasar) también cuenta: es plata que ya entró hoy
+  const rp = t.rapido, total = t.dia.total + rp.total, ganancia = t.dia.ganancia + rp.ganancia;
+  const gs = t.gastos.total;
   $("#kpis").innerHTML =
-    k("Ventas de hoy", dinero(t.dia.total), `${t.dia.ventas} ventas · ${t.dia.unidades} unidades`) +
-    k("Ganancia de hoy", dinero(t.dia.ganancia), t.dia.total ? `margen ${Math.round((t.dia.ganancia / t.dia.total) * 100)}%` : "—") +
+    k("Ventas de hoy", dinero(total), `${t.dia.ventas + rp.ventas} ventas · ${t.dia.unidades + rp.unidades} unidades` +
+      (rp.total ? `<br><span class="txt-rapido">${dinero(rp.total)} en Rápido</span>` : "")) +
+    k("Ganancia de hoy", dinero(ganancia), (total ? `margen ${Math.round((ganancia / total) * 100)}%` : "—") +
+      (rp.sin_costo ? `<br><span class="meta">sin contar ${rp.sin_costo} de Rápido sin precio proveedor</span>` : "")) +
+    k("Gastos de hoy", gs ? "−" + dinero(gs) : dinero(0), `queda ${dinero(total - gs)} de lo vendido · <button class="link" id="ini-gastos">Anotar gasto</button>`) +
     k("Invertido en inventario", dinero(t.invertido), `${t.unidades} unidades · valdría ${dinero(t.a_precio)} vendido`);
+  $("#ini-gastos").onclick = () => abrirGastos();
+  pintarAvisosInicio(t);
   $("#recordatorios").innerHTML = t.recordatorios.length
     ? t.recordatorios.map((r) => `<li><span>${esc(r.texto)}${r.nota ? `<br><span class="meta">${esc(r.nota)}</span>` : ""}</span>
         <span class="acc"><button class="link" data-rec-reg="${r.id}" title="Ya llegó: registrarlo en el inventario">Registrar</button><button class="link peligro" data-rec-x="${r.id}" title="Descartar">${ico("x")}</button></span></li>`).join("")
@@ -241,9 +250,9 @@ async function pintarInicio() {
     ? t.bajo_stock.map((p) => `<li><span>${esc(p.nombre)}</span><span class="stock-bajo">${p.stock} / mín ${p.stock_min}</span></li>`).join("")
     : `<li class="meta">Todo en orden ✓</li>`;
   const hoy = hoyISO();
-  const ult = (await api.listar_ventas("", 50)).filter((v) => !v.anulada && v.fecha.startsWith(hoy));
+  const ult = (await api.ventas_todas("", 60)).filter((v) => !v.anulada && v.fecha.startsWith(hoy));
   $("#ultimas-ventas").innerHTML = ult.length
-    ? ult.slice(0, 8).map((v) => `<li><span>${esc(v.items.map((i) => i.nombre).join(", "))}<br><span class="meta">${fechaCorta(v.fecha)} · ${esc(v.metodo_pago || "Efectivo")}</span></span><strong>${dinero(v.total)}</strong></li>`).join("")
+    ? ult.slice(0, 10).map((v) => `<li class="${v.origen === "rapido" ? "de-rapido" : ""}"><span>${esc(v.items.map((i) => i.nombre).join(", "))}<br><span class="meta">${fechaCorta(v.fecha)} · ${esc(v.metodo_pago || "Efectivo")}${v.origen === "rapido" ? ` · <span class="txt-rapido">${ico("zap")} Rápido</span>` : ""}</span></span><strong>${dinero(v.total)}</strong></li>`).join("")
     : `<li class="meta">Aún no hay ventas hoy</li>`;
   await pintarFicha();
 }
@@ -289,6 +298,7 @@ async function buscarEnInicio() {
       </div>`).join("");
   }
   d.hidden = false;
+  anotacionesEnBusqueda(q, d);   // «el vidrio del A15 le sirve al A16»: lo anotado sobre lo que se busca
 }
 
 function moverSeleccion(delta) {
@@ -656,8 +666,12 @@ function mostrarDescuento(si) {
 
 async function pintarVentas() {
   pintarCarrito();
-  const ventas = await api.listar_ventas(estado.qHist, 200);
-  $("#historial").innerHTML = ventas.length ? ventas.map((v) => `
+  pintarBadgeGastos("#badge-gastos");
+  const ventas = await api.ventas_todas(estado.qHist, 200);
+  // las de Rápido (aún en su base) se ven en naranja, con sus propios botones
+  const rapida = (v) => rVentaHTML(v, true).replace('<li class="', '<li class="de-rapido ')
+    .replace('<span class="meta">#', `<span class="txt-rapido">${ico("zap")} Rápido</span> <span class="meta">#`);
+  $("#historial").innerHTML = ventas.length ? ventas.map((v) => v.origen === "rapido" ? rapida(v) : `
     <li class="${v.anulada ? "anulada" : ""}">
       <div class="fila"><span><span class="meta">#${v.id} · ${fechaCorta(v.fecha)}</span>${v.rapido_id ? ` <span class="chip rapido" title="Vino del modo Rápido (venta rápida #${v.rapido_id})">${ico("zap")} Rápido</span>` : ""}</span>
         <span><strong>${dinero(v.total)}</strong>${v.anulada ? ' <span class="chip">anulada</span>' : ` <button class="link peligro" data-anular="${v.id}" title="Anular y devolver stock">Anular</button>`}</span></div>
@@ -893,6 +907,7 @@ function enlazar() {
       if (id) $(id).focus(); else irA("inicio");
     }
     if (e.altKey && "1234".includes(e.key)) irA(["inicio", "inventario", "ventas", "reportes"][+e.key - 1]);
+    if (e.altKey && e.key.toLowerCase() === "r") { e.preventDefault(); irA("rapido"); }
   });
 }
 
@@ -992,6 +1007,7 @@ window.addEventListener("pywebviewready", async () => {
   enlazarExtras();
   enlazarRapido();
   enlazarApartados();
+  enlazarExtras();
   api.version().then((v) => ($("#version").textContent = "v" + v));
   estado.movil = await api.info_movil();
   await cargarListas();

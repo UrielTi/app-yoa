@@ -186,6 +186,60 @@ CREATE TABLE IF NOT EXISTS abonos (
 );
 CREATE INDEX IF NOT EXISTS ix_abonos_fecha ON abonos(fecha);
 """
+ESQUEMA_EXTRA = """
+CREATE TABLE IF NOT EXISTS gastos (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    fecha     TEXT NOT NULL,
+    concepto  TEXT NOT NULL,
+    monto     REAL NOT NULL,
+    metodo    TEXT NOT NULL DEFAULT 'Efectivo',
+    anulado   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_gastos_fecha ON gastos(fecha);
+CREATE TABLE IF NOT EXISTS anotaciones (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    producto    TEXT NOT NULL,          -- «Vidrio A15», «Estuche 360 Y9»
+    modelos     TEXT NOT NULL,          -- a qué marcas o modelos: «A16, A17»
+    sirve       INTEGER NOT NULL DEFAULT 1,   -- 1 le sirve, 0 NO le sirve
+    nota        TEXT DEFAULT '',
+    creado      TEXT NOT NULL,
+    actualizado TEXT NOT NULL,
+    activo      INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS proveedores (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre    TEXT NOT NULL,
+    contacto  TEXT DEFAULT '',     -- a quién se le compra y su teléfono
+    creado    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS facturas (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    proveedor_id INTEGER NOT NULL REFERENCES proveedores(id),
+    fecha        TEXT NOT NULL,          -- día de la compra
+    numero       TEXT DEFAULT '',        -- número de la factura (opcional)
+    descripcion  TEXT NOT NULL,          -- qué se compró: «20 vidrios A15, 10 estuches»
+    categoria    TEXT DEFAULT '',        -- Vidrios, Estuches, Cargadores, Accesorios…
+    total        REAL NOT NULL,
+    modalidad    TEXT NOT NULL DEFAULT 'contado',   -- 'contado' (pagada de una) o 'credito' (se paga después)
+    fecha_pago   TEXT,                   -- hasta cuándo pagarla (crédito)
+    notas        TEXT DEFAULT '',
+    foto         TEXT,
+    anulada      INTEGER NOT NULL DEFAULT 0,
+    creado       TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pagos_factura (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    factura_id INTEGER NOT NULL REFERENCES facturas(id),
+    fecha      TEXT NOT NULL,
+    monto      REAL NOT NULL,
+    metodo     TEXT NOT NULL DEFAULT 'Efectivo',
+    nota       TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_facturas_fecha ON facturas(fecha);
+CREATE INDEX IF NOT EXISTS ix_pagos_factura ON pagos_factura(factura_id);
+"""
+CATEGORIAS_COMPRA = ["Vidrios", "Estuches", "Cargadores", "Cables", "Audífonos", "Accesorios", "Otros"]
+
 METODO_APARTADO = "Apartado"   # método de la venta que nace al entregar un apartado (su plata entró en los abonos)
 
 
@@ -387,6 +441,7 @@ class Api:
         with conectar() as con:
             con.executescript(ESQUEMA)
             con.executescript(ESQUEMA_APARTADOS)
+            con.executescript(ESQUEMA_EXTRA)
             # migración: bases creadas antes de existir las fotos
             cols = [r["name"] for r in con.execute("PRAGMA table_info(productos)")]
             if "foto" not in cols:
@@ -427,6 +482,9 @@ class Api:
                 rc.execute("ALTER TABLE ventas ADD COLUMN comprobante TEXT")
             if "costo" not in rcols:   # precio del proveedor (opcional): se usa al pasarlo al inventario
                 rc.execute("ALTER TABLE productos ADD COLUMN costo REAL")
+            if "descontado_id" not in [r["name"] for r in rc.execute("PRAGMA table_info(venta_items)")]:
+                # producto del inventario al que ya se le descontó el stock de esta línea (al vender en Rápido)
+                rc.execute("ALTER TABLE venta_items ADD COLUMN descontado_id INTEGER")
         FOTOS_DIR.mkdir(parents=True, exist_ok=True)
         self.cambios = 0          # sube cada vez que el celular cambia algo; la UI lo consulta
         self.cambios_ventas = 0   # sube con cada venta nueva o anulada; el celular lo consulta
@@ -1500,17 +1558,19 @@ class Api:
         metodo = " ".join(str(metodo or "").split())
         if not metodo:
             return {"ok": False, "error": "Elige el método de pago"}
-        lineas, subtotal = [], 0.0
+        lineas, subtotal, necesita = [], 0.0, {}
         with conectar_rapido() as rc, conectar() as con:
             for it in items:
                 origen = "principal" if it.get("origen") == "principal" else "rapido"
                 if origen == "rapido":
-                    prod = rc.execute("SELECT id, nombre, precio FROM productos WHERE id=? AND activo=1", (int(it["id"]),)).fetchone()
+                    prod = rc.execute("SELECT id, nombre, precio, principal_id FROM productos WHERE id=? AND activo=1", (int(it["id"]),)).fetchone()
                     nombre = prod["nombre"] if prod else ""
+                    inv = prod["principal_id"] if prod else None     # ya unido a un producto del inventario
                 else:
                     prods = self._productos_con_refs(con, "p.id = ? AND p.activo = 1", (int(it["id"]),))
                     prod = prods[0] if prods else None
                     nombre = prod["nombre_completo"] if prod else ""
+                    inv = prod["id"] if prod else None
                 if not prod:
                     return {"ok": False, "error": "Hay un producto que ya no existe en la venta"}
                 try:
@@ -1520,7 +1580,15 @@ class Api:
                     return {"ok": False, "error": f"Precio inválido en «{nombre}»"}
                 if precio <= 0 or cant <= 0:
                     return {"ok": False, "error": f"Revisa el precio de «{nombre}»"}
-                lineas.append((origen, prod["id"], nombre, cant, prod["precio"], precio))
+                if inv:   # del inventario principal: tiene que haber stock (se descuenta ya)
+                    st = con.execute("SELECT stock, activo FROM productos WHERE id=?", (inv,)).fetchone()
+                    necesita[inv] = necesita.get(inv, 0) + cant
+                    if not st or not st["activo"]:
+                        inv = None   # el del inventario se borró: queda como rápido
+                    elif st["stock"] < necesita[inv]:
+                        return {"ok": False, "error": f"Solo quedan {st['stock']} de «{nombre}» en el inventario. "
+                                                      "Si hay más, corrige el stock en Inventario antes de venderlo."}
+                lineas.append((origen, prod["id"], nombre, cant, prod["precio"], precio, inv))
                 subtotal += precio * cant
             try:
                 descuento = round(float(descuento or 0), 2)
@@ -1531,10 +1599,13 @@ class Api:
             total = round(subtotal - descuento, 2)
             vid = rc.execute("INSERT INTO ventas (fecha, subtotal, descuento, total, metodo_pago, nota) VALUES (?,?,?,?,?,?)",
                              (cuando, round(subtotal, 2), descuento, total, metodo, nota or "")).lastrowid
-            for origen, pid, nombre, cant, lista, precio in lineas:
-                rc.execute("""INSERT INTO venta_items (venta_id, origen, producto_id, nombre, cantidad, precio_lista, precio_unit, subtotal)
-                              VALUES (?,?,?,?,?,?,?,?)""", (vid, origen, pid, nombre, cant, lista, precio, round(precio * cant, 2)))
+            for origen, pid, nombre, cant, lista, precio, inv in lineas:
+                rc.execute("""INSERT INTO venta_items (venta_id, origen, producto_id, nombre, cantidad, precio_lista, precio_unit, subtotal, descontado_id)
+                              VALUES (?,?,?,?,?,?,?,?,?)""", (vid, origen, pid, nombre, cant, lista, precio, round(precio * cant, 2), inv))
+                if inv:
+                    con.execute("UPDATE productos SET stock = stock - ?, actualizado=? WHERE id=?", (cant, ahora(), inv))
         self.cambios_ventas += 1
+        self.cambios += 1
         return {"ok": True, "id": vid, "total": total}
 
     def rapido_anular_venta(self, vid: int):
@@ -1544,8 +1615,12 @@ class Api:
                 return {"ok": False, "error": "La venta no existe o ya está anulada"}
             if v["principal_id"]:
                 return {"ok": False, "error": f"Ya se pasó al inventario principal (venta #{v['principal_id']}): anúlala en Ventas"}
+            with conectar() as con:
+                for i in rc.execute("SELECT descontado_id, cantidad FROM venta_items WHERE venta_id=? AND descontado_id IS NOT NULL", (v["id"],)).fetchall():
+                    con.execute("UPDATE productos SET stock = stock + ?, actualizado=? WHERE id=?", (i["cantidad"], ahora(), i["descontado_id"]))
             rc.execute("UPDATE ventas SET anulada=1 WHERE id=?", (v["id"],))
         self.cambios_ventas += 1
+        self.cambios += 1
         return {"ok": True}
 
     @staticmethod
@@ -1614,10 +1689,12 @@ class Api:
             # productos rápidos sin pasar (con su fecha): las ventas de un día pueden usar productos registrados otro día
             sin_pasar = {r[0]: r[1] for r in rc.execute("SELECT id, creado FROM productos WHERE principal_id IS NULL")}
         abonos = self._abonos_entre(desde, hasta)
+        gastos = self.gastos_entre(desde, hasta)
         dias = {}
         def dia(f):
             return dias.setdefault(f[:10], {"fecha": f[:10], "productos": [], "ventas": [], "principales": [], "abonos": [],
                                             "total": 0.0, "n_ventas": 0, "efectivo": 0.0, "transferencias": 0.0,
+                                            "gastos": [], "gastado": 0.0,
                                             "por_pasar": {"productos": 0, "ventas": 0}, "_prods": {}})
         def plata(d, monto, metodo):
             d["efectivo" if metodo == "Efectivo" else "transferencias"] += monto
@@ -1645,6 +1722,9 @@ class Api:
         for b in abonos:
             d = dia(b["fecha"]); d["abonos"].append(b)
             plata(d, b["monto"], b["metodo"])
+        for g in gastos:
+            d = dia(g["fecha"]); d["gastos"].append(g)
+            d["gastado"] += g["monto"]
         for d in dias.values():
             prods = d.pop("_prods")
             d["por_pasar"]["productos"] = len(prods)
@@ -1653,6 +1733,8 @@ class Api:
             d["por_pasar"].update(desde=min(fechas), hasta=max(fechas), ids=sorted(prods))
             d["efectivo"], d["transferencias"] = round(d["efectivo"], 2), round(d["transferencias"], 2)
             d["total"] = round(d["efectivo"] + d["transferencias"], 2)
+            d["gastado"] = round(d["gastado"], 2)
+            d["queda"] = round(d["total"] - d["gastado"], 2)   # lo que entró menos lo que se gastó
         return {"etiqueta": etiqueta, "desde": desde, "hasta": hasta, "dias": sorted(dias.values(), key=lambda d: d["fecha"], reverse=True)}
 
     # ---------- extraer lo rápido al inventario principal
@@ -1829,10 +1911,14 @@ class Api:
         res = {"importadas": 0, "omitidas": []}
         try:
             for c in elegidos:
-                if stock_contado and c["pendientes"]:
+                with conectar_rapido() as rc:
+                    sin_desc = rc.execute("""SELECT COALESCE(SUM(i.cantidad), 0) FROM venta_items i JOIN ventas v ON v.id = i.venta_id
+                                             WHERE i.origen = 'rapido' AND i.producto_id = ? AND v.anulada = 0
+                                               AND v.principal_id IS NULL AND i.descontado_id IS NULL""", (c["id"],)).fetchone()[0]
+                if stock_contado and sin_desc:
                     with conectar() as con:
-                        log["entradas"].append(self._entrada(con, pid, c["pendientes"], costo,
-                                                             f"Unificado desde Rápido · {c['pendientes']} ya vendido{'s' if c['pendientes'] != 1 else ''} allí",
+                        log["entradas"].append(self._entrada(con, pid, sin_desc, costo,
+                                                             f"Unificado desde Rápido · {sin_desc} ya vendido{'s' if sin_desc != 1 else ''} allí",
                                                              fecha=c["creado"]))
                 with conectar_rapido() as rc:
                     rc.execute("UPDATE productos SET principal_id=?, extraido_en=? WHERE id=?", (pid, ahora(), c["id"]))
@@ -1856,12 +1942,15 @@ class Api:
         enlace = {r["id"]: r["principal_id"] for r in rc.execute("SELECT id, principal_id FROM productos")}
         lineas, necesita = [], {}
         for i in v["items"]:
-            pid = i["producto_id"] if i["origen"] == "principal" else enlace.get(i["producto_id"])
+            pid = i.get("descontado_id") or (i["producto_id"] if i["origen"] == "principal" else enlace.get(i["producto_id"]))
             if not pid:
                 return None, f"Falta extraer «{i['nombre']}» al inventario"
             prods = self._productos_con_refs(con, "p.id = ? AND p.activo = 1", (pid,))
             if not prods:
                 return None, f"«{i['nombre']}» ya no está en el inventario"
+            if i.get("descontado_id"):     # su stock ya salió al venderlo en Rápido
+                lineas.append((i, prods[0]))
+                continue
             necesita[pid] = necesita.get(pid, 0) + i["cantidad"]
             if prods[0]["stock"] < necesita[pid]:
                 return None, f"Stock insuficiente de «{prods[0]['nombre_completo']}» (quedan {prods[0]['stock']})"
@@ -1917,7 +2006,10 @@ class Api:
                 for i, p in lineas:
                     con.execute("""INSERT INTO venta_items (venta_id, producto_id, nombre, cantidad, precio_unit, costo_unit, subtotal)
                                    VALUES (?,?,?,?,?,?,?)""", (nid, p["id"], p["nombre_completo"], i["cantidad"], i["precio_unit"], p["costo"], i["subtotal"]))
-                    con.execute("UPDATE productos SET stock = stock - ?, actualizado=? WHERE id=?", (i["cantidad"], ahora(), p["id"]))
+                    if i.get("descontado_id"):
+                        log.setdefault("predescontados", []).append([nid, p["id"], i["cantidad"]])
+                    else:
+                        con.execute("UPDATE productos SET stock = stock - ?, actualizado=? WHERE id=?", (i["cantidad"], ahora(), p["id"]))
                 if v.get("comprobante") and (FOTOS_DIR / v["comprobante"]).is_file():
                     copia = f"venta{nid}_{uuid.uuid4().hex[:8]}.jpg"   # copia propia: cambiarla en Ventas no borra la de Rápido
                     (FOTOS_DIR / copia).write_bytes((FOTOS_DIR / v["comprobante"]).read_bytes())
@@ -1976,6 +2068,8 @@ class Api:
         if not e:
             return {"ok": False, "error": "No hay ninguna extracción para deshacer"}
         log = json.loads(e["datos"])
+        if e["clase"] == "descuento":
+            return self._deshacer_descuento(e, log)
         ventas = [nid for _, nid in log["ventas"]]
         with conectar() as con:
             q = lambda xs: ",".join("?" * len(xs)) or "-1"   # lista vacía: un id que nunca existe
@@ -1994,11 +2088,18 @@ class Api:
                     return {"ok": False, "error": "Después de pasarlos ya hubo ventas o entradas con esos productos en el inventario. "
                                                  "Corrígelo a mano (Stock o anular la venta) para no descuadrar."}
             self._respaldar("antes-de-deshacer")
+            pre = {}
+            for nid, pid, cant in log.get("predescontados", []):
+                pre[(nid, pid)] = pre.get((nid, pid), 0) + cant
+            sin_descuento = []   # ventas que se anularon en Ventas: su stock ya volvió, en Rápido ya no está descontado
             for nid in ventas:
                 v = con.execute("SELECT anulada FROM ventas WHERE id=?", (nid,)).fetchone()
                 if v and not v["anulada"]:
                     for it in con.execute("SELECT producto_id, cantidad FROM venta_items WHERE venta_id=?", (nid,)).fetchall():
-                        con.execute("UPDATE productos SET stock = stock + ? WHERE id=?", (it["cantidad"], it["producto_id"]))
+                        devolver = it["cantidad"] - pre.pop((nid, it["producto_id"]), 0)
+                        con.execute("UPDATE productos SET stock = stock + ? WHERE id=?", (devolver, it["producto_id"]))
+                elif v:
+                    sin_descuento.append(nid)
                 con.execute("DELETE FROM venta_items WHERE venta_id=?", (nid,))
                 con.execute("DELETE FROM ventas WHERE id=?", (nid,))
             for eid in log["entradas"]:
@@ -2019,11 +2120,455 @@ class Api:
         with conectar_rapido() as rc:
             for rid in log["rapidos"]:
                 rc.execute("UPDATE productos SET principal_id=NULL, extraido_en=NULL WHERE id=?", (rid,))
-            for rvid, _ in log["ventas"]:
+            for rvid, nid in log["ventas"]:
                 rc.execute("UPDATE ventas SET principal_id=NULL, extraida_en=NULL WHERE id=?", (rvid,))
+                if nid in sin_descuento:
+                    rc.execute("UPDATE venta_items SET descontado_id=NULL WHERE venta_id=?", (rvid,))
             rc.execute("UPDATE extracciones SET deshecha=1 WHERE id=?", (e["id"],))
         self.cambios_ventas += 1
         return {"ok": True, "resumen": e["resumen"], "clase": e["clase"]}
+
+    # ================================================================ DESCONTAR VENTAS RÁPIDAS VIEJAS
+    # Antes, vender en Rápido un producto del inventario no tocaba el stock hasta pasar la venta.
+    # Esto descuenta (una sola vez) lo que ya se vendió así y sigue en Rápido.
+    def _por_descontar(self, rc, con):
+        enlace = {r["id"]: r["principal_id"] for r in rc.execute("SELECT id, principal_id FROM productos")}
+        filas_ = rc.execute("""SELECT i.id, i.origen, i.producto_id, i.nombre, i.cantidad, v.id AS venta_id, v.fecha
+                               FROM venta_items i JOIN ventas v ON v.id = i.venta_id
+                               WHERE v.anulada = 0 AND v.principal_id IS NULL AND i.descontado_id IS NULL
+                               ORDER BY v.fecha, v.id""").fetchall()
+        por_prod, solo_rapido = {}, 0
+        for f in filas_:
+            pid = f["producto_id"] if f["origen"] == "principal" else enlace.get(f["producto_id"])
+            prod = self._productos_con_refs(con, "p.id = ? AND p.activo = 1", (pid,)) if pid else []
+            if not prod:
+                solo_rapido += f["cantidad"]   # producto solo de Rápido: no tiene stock que descontar
+                continue
+            g = por_prod.setdefault(pid, {"id": pid, "nombre": prod[0]["nombre_completo"], "stock": prod[0]["stock"],
+                                          "unidades": 0, "items": [], "desde": f["fecha"][:10], "hasta": f["fecha"][:10]})
+            g["unidades"] += f["cantidad"]
+            g["items"].append(f["id"])
+            g["hasta"] = f["fecha"][:10]
+        for g in por_prod.values():
+            g["alcanza"] = g["stock"] >= g["unidades"]
+            g["queda"] = g["stock"] - g["unidades"]
+        return sorted(por_prod.values(), key=lambda g: (g["alcanza"], g["nombre"])), solo_rapido
+
+    def rapido_por_descontar(self):
+        """Ventas rápidas (sin pasar) con productos del inventario a los que aún no se les descontó el stock."""
+        with conectar_rapido() as rc, conectar() as con:
+            prods, solo = self._por_descontar(rc, con)
+        return {"productos": prods, "unidades": sum(g["unidades"] for g in prods), "solo_rapido": solo,
+                "desde": min((g["desde"] for g in prods), default=None), "hasta": max((g["hasta"] for g in prods), default=None)}
+
+    def rapido_descontar_pendientes(self, ids: list = None):
+        """Descuenta del inventario lo vendido en Rápido que aún no se descontó. Cada línea se descuenta una sola vez
+        (queda marcada). Si no alcanza el stock de un producto, ese no se toca: hay que contarlo y corregirlo."""
+        self._respaldar("antes-de-descontar")
+        log = {"items": [], "productos": {}}
+        omitidos = []
+        with conectar_rapido() as rc, conectar() as con:
+            prods, _ = self._por_descontar(rc, con)
+            elegir = {int(x) for x in ids} if ids else None
+            for g in prods:
+                if elegir is not None and g["id"] not in elegir:
+                    continue
+                if not g["alcanza"]:
+                    omitidos.append({"nombre": g["nombre"], "stock": g["stock"], "unidades": g["unidades"]})
+                    continue
+                con.execute("UPDATE productos SET stock = stock - ?, actualizado=? WHERE id=?", (g["unidades"], ahora(), g["id"]))
+                for iid in g["items"]:
+                    rc.execute("UPDATE venta_items SET descontado_id=? WHERE id=? AND descontado_id IS NULL", (g["id"], iid))
+                log["items"] += g["items"]
+                log["productos"][str(g["id"])] = g["unidades"]
+            con.commit()
+        n = sum(log["productos"].values())
+        if n:
+            self._anotar_extraccion("descuento", f"Descontadas {n} unidad{'es' if n != 1 else ''} vendidas en Rápido", log)
+            self.cambios += 1
+        return {"ok": True, "unidades": n, "productos": len(log["productos"]), "omitidos": omitidos}
+
+    def _deshacer_descuento(self, e, log):
+        with conectar_rapido() as rc:
+            q = ",".join("?" * len(log["items"])) or "-1"
+            pasadas = rc.execute(f"""SELECT 1 FROM venta_items i JOIN ventas v ON v.id = i.venta_id
+                                     WHERE i.id IN ({q}) AND (v.principal_id IS NOT NULL OR v.anulada = 1) LIMIT 1""", log["items"]).fetchone()
+            if pasadas:
+                return {"ok": False, "error": "Algunas de esas ventas ya se pasaron al inventario o se anularon: corrige el stock a mano."}
+            self._respaldar("antes-de-deshacer")
+            with conectar() as con:
+                for pid, cant in log["productos"].items():
+                    con.execute("UPDATE productos SET stock = stock + ?, actualizado=? WHERE id=?", (cant, ahora(), int(pid)))
+            rc.execute(f"UPDATE venta_items SET descontado_id=NULL WHERE id IN ({q})", log["items"])
+            rc.execute("UPDATE extracciones SET deshecha=1 WHERE id=?", (e["id"],))
+        self.cambios += 1
+        return {"ok": True, "resumen": e["resumen"], "clase": e["clase"]}
+
+    # ================================================================ VENTAS JUNTAS (Ventas + Rápido)
+    def ventas_todas(self, q: str = "", limite: int = 200):
+        """Historial de Ventas con las ventas de Rápido que aún no se han pasado (origen «rapido», en naranja)."""
+        principal = [{**v, "origen": "principal"} for v in self.listar_ventas(q, limite)]
+        rapidas = [{**v, "origen": "rapido"} for v in self.rapido_ventas(q, limite) if not v["extraida"]]
+        todas = principal + rapidas
+        todas.sort(key=lambda v: (v["fecha"], v["id"]), reverse=True)
+        return todas[:int(limite)]
+
+    def _rapido_dia(self, desde, hasta):
+        """Lo vendido en Rápido (sin pasar) entre dos fechas, con la ganancia que se conoce."""
+        with conectar_rapido() as rc, conectar() as con:
+            ventas = self._r_ventas(rc, "anulada = 0 AND principal_id IS NULL AND fecha >= ? AND fecha < ?", (desde, hasta), 100000)
+            costos_r = {r["id"]: r["costo"] for r in rc.execute("SELECT id, costo, principal_id FROM productos")}
+            enlace = {r["id"]: r["principal_id"] for r in rc.execute("SELECT id, principal_id FROM productos")}
+            costos_p = {r["id"]: r["costo"] for r in con.execute("SELECT id, costo FROM productos")}
+        total = ganancia = 0.0
+        unidades = sin_costo = 0
+        for v in ventas:
+            if v["metodo_pago"] == METODO_APARTADO:
+                continue
+            total += v["total"]
+            sub = sum(i["subtotal"] for i in v["items"]) or 1
+            for i in v["items"]:
+                unidades += i["cantidad"]
+                pid = i.get("descontado_id") or (i["producto_id"] if i["origen"] == "principal" else enlace.get(i["producto_id"]))
+                costo = costos_p.get(pid) if pid else costos_r.get(i["producto_id"])
+                if costo is None:
+                    sin_costo += i["cantidad"]
+                    continue
+                neto = i["subtotal"] - v["descuento"] * i["subtotal"] / sub
+                ganancia += neto - costo * i["cantidad"]
+        return {"total": round(total, 2), "ventas": len(ventas), "unidades": unidades, "ganancia": round(ganancia, 2), "sin_costo": sin_costo}
+
+    # ================================================================ GASTOS DEL DÍA
+    def crear_gasto(self, concepto: str, monto, metodo: str = "Efectivo", fecha: str = ""):
+        concepto = " ".join(str(concepto or "").split())
+        if not concepto:
+            return {"ok": False, "error": "Escribe en qué se gastó"}
+        try:
+            monto = round(float(monto), 2)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "El monto no es un número válido"}
+        if monto <= 0:
+            return {"ok": False, "error": "El monto debe ser mayor que 0"}
+        if monto > 50_000_000:
+            return {"ok": False, "error": "Ese monto es demasiado grande: revisa los ceros"}
+        try:
+            cuando = fecha_registro(fecha)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        metodo = " ".join(str(metodo or "Efectivo").split()) or "Efectivo"
+        with conectar() as con:
+            gid = con.execute("INSERT INTO gastos (fecha, concepto, monto, metodo) VALUES (?,?,?,?)",
+                              (cuando, concepto, monto, metodo)).lastrowid
+        self.cambios_ventas += 1
+        return {"ok": True, "id": gid}
+
+    def borrar_gasto(self, gid: int):
+        with conectar() as con:
+            n = con.execute("UPDATE gastos SET anulado=1 WHERE id=? AND anulado=0", (int(gid),)).rowcount
+        if not n:
+            return {"ok": False, "error": "Ese gasto ya no existe"}
+        self.cambios_ventas += 1
+        return {"ok": True}
+
+    def gastos_entre(self, desde: str, hasta: str):
+        with conectar() as con:
+            return filas(con.execute("SELECT * FROM gastos WHERE anulado=0 AND fecha >= ? AND fecha < ? ORDER BY fecha DESC, id DESC",
+                                     (desde, hasta)))
+
+    def gastos_dia(self, dia: str = ""):
+        d = (dia or dt.date.today().isoformat())[:10]
+        h = (dt.date.fromisoformat(d) + dt.timedelta(days=1)).isoformat()
+        lista = self.gastos_entre(d, h)
+        return {"fecha": d, "gastos": lista, "total": round(sum(g["monto"] for g in lista), 2),
+                "efectivo": round(sum(g["monto"] for g in lista if g["metodo"] == "Efectivo"), 2)}
+
+    # ================================================================ ANOTACIONES (qué sirve y qué no a cada modelo)
+    def listar_anotaciones(self, q: str = ""):
+        with conectar() as con:
+            lista = filas(con.execute("SELECT * FROM anotaciones WHERE activo=1 ORDER BY actualizado DESC, id DESC"))
+        tokens = normalizar(q).split()
+        if tokens:
+            def ok(a):
+                # «A16» o «vidrio A16»: el modelo o el producto (o la nota)
+                modelos = [m.strip() for m in re.split(r"[,;/]| y ", a["modelos"]) if m.strip()]
+                return (coincidencia(tokens, f"{a['producto']} {a['nota'] or ''}", modelos)
+                        or coincidencia(tokens, a["nota"] or "", [a["producto"], *modelos]))
+            lista = [a for a in lista if ok(a)]
+        return lista
+
+    def guardar_anotacion(self, a: dict):
+        producto = " ".join(str(a.get("producto") or "").split())
+        modelos = " ".join(str(a.get("modelos") or "").split())
+        if not producto:
+            return {"ok": False, "error": "Escribe el producto (ej.: vidrio A15)"}
+        if not modelos:
+            return {"ok": False, "error": "Escribe a qué marcas o modelos (ej.: A16, A17)"}
+        sirve = 0 if str(a.get("sirve", 1)) in ("0", "false", "False", "no") else 1
+        nota = " ".join(str(a.get("nota") or "").split())
+        with conectar() as con:
+            if a.get("id"):
+                n = con.execute("UPDATE anotaciones SET producto=?, modelos=?, sirve=?, nota=?, actualizado=? WHERE id=? AND activo=1",
+                                (producto, modelos, sirve, nota, ahora(), int(a["id"]))).rowcount
+                if not n:
+                    return {"ok": False, "error": "Esa anotación ya no existe"}
+                return {"ok": True, "id": int(a["id"])}
+            ya = con.execute("""SELECT id FROM anotaciones WHERE activo=1 AND lower(producto)=lower(?) AND lower(modelos)=lower(?) AND sirve=?""",
+                             (producto, modelos, sirve)).fetchone()
+            if ya:
+                return {"ok": False, "error": "Esa anotación ya está guardada"}
+            aid = con.execute("INSERT INTO anotaciones (producto, modelos, sirve, nota, creado, actualizado) VALUES (?,?,?,?,?,?)",
+                              (producto, modelos, sirve, nota, ahora(), ahora())).lastrowid
+        return {"ok": True, "id": aid}
+
+    def borrar_anotacion(self, aid: int):
+        with conectar() as con:
+            con.execute("UPDATE anotaciones SET activo=0, actualizado=? WHERE id=?", (ahora(), int(aid)))
+        return {"ok": True}
+
+    # ================================================================ PROVEEDORES Y FACTURAS DE COMPRA
+    @staticmethod
+    def _fin_de_mes(d: dt.date) -> str:
+        sig = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
+        return (sig - dt.timedelta(days=1)).isoformat()
+
+    def _proveedor_id(self, con, nombre, contacto=""):
+        nombre = " ".join(str(nombre or "").split())
+        fila = next((r for r in con.execute("SELECT id, nombre, contacto FROM proveedores") if normalizar(r["nombre"]) == normalizar(nombre)), None)
+        if fila:
+            if contacto and contacto != (fila["contacto"] or ""):
+                con.execute("UPDATE proveedores SET contacto=? WHERE id=?", (contacto, fila["id"]))
+            return fila["id"]
+        return con.execute("INSERT INTO proveedores (nombre, contacto, creado) VALUES (?,?,?)", (nombre, contacto, ahora())).lastrowid
+
+    @staticmethod
+    def _con_pagos(con, facturas):
+        for f in facturas:
+            pagos = filas(con.execute("SELECT * FROM pagos_factura WHERE factura_id=? ORDER BY fecha, id", (f["id"],)))
+            f["pagos"] = pagos
+            f["pagado"] = round(sum(x["monto"] for x in pagos), 2) if f["modalidad"] == "credito" else f["total"]
+            f["debe"] = round(max(0.0, f["total"] - f["pagado"]), 2)
+            f["saldada"] = f["debe"] <= 0.005
+        return facturas
+
+    def _facturas(self, con, where="1=1", args=()):
+        fs = filas(con.execute(f"""SELECT f.*, p.nombre AS proveedor, p.contacto FROM facturas f JOIN proveedores p ON p.id = f.proveedor_id
+                                   WHERE {where} ORDER BY f.fecha DESC, f.id DESC""", args))
+        return self._con_pagos(con, fs)
+
+    def lista_proveedores(self):
+        """Proveedores de siempre (los que más se usan primero) con su contacto, forma de pago habitual y lo que se les debe."""
+        with conectar() as con:
+            provs = filas(con.execute("SELECT * FROM proveedores"))
+            fs = self._facturas(con, "f.anulada = 0")
+        por = {}
+        for f in fs:
+            por.setdefault(f["proveedor_id"], []).append(f)
+        out = []
+        for p in provs:
+            lista = por.get(p["id"], [])
+            out.append({**p, "compras": len(lista), "comprado": round(sum(f["total"] for f in lista), 2),
+                        "debe": round(sum(f["debe"] for f in lista), 2),
+                        "modalidad": lista[0]["modalidad"] if lista else "contado",
+                        "ultima": lista[0]["fecha"] if lista else None})
+        out.sort(key=lambda p: (-p["compras"], normalizar(p["nombre"])))
+        return {"proveedores": out, "categorias": CATEGORIAS_COMPRA}
+
+    def deuda_proveedor(self, nombre: str, excluir: int = 0):
+        """Lo que se le debe a un proveedor y en qué fechas de pago (para juntar la nueva factura con esa deuda)."""
+        with conectar() as con:
+            fs = [f for f in self._facturas(con, "f.anulada = 0 AND f.modalidad = 'credito' AND f.id != ?", (int(excluir or 0),))
+                  if not f["saldada"] and normalizar(f["proveedor"]) == normalizar(nombre or "")]
+        if not fs:
+            return None
+        fechas = {}
+        for f in fs:
+            fechas[f["fecha_pago"]] = round(fechas.get(f["fecha_pago"], 0) + f["debe"], 2)
+        return {"total": round(sum(f["debe"] for f in fs), 2), "n": len(fs),
+                "fechas": [{"fecha_pago": k, "debe": v} for k, v in sorted(fechas.items())]}
+
+    def guardar_factura(self, d: dict):
+        """Registra (o corrige) una factura de compra a un proveedor. Contado = pagada ese día; crédito = se paga
+        antes de `fecha_pago` (por defecto el último día del mes), sola o junto con lo que ya se le debe."""
+        proveedor = " ".join(str(d.get("proveedor") or "").split())
+        descripcion = " ".join(str(d.get("descripcion") or "").split())
+        if not proveedor:
+            return {"ok": False, "error": "Escribe a qué proveedor se le compró"}
+        if not descripcion:
+            return {"ok": False, "error": "Escribe qué se compró (ej.: 20 vidrios A15)"}
+        try:
+            total = round(float(d.get("total")), 2)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "Escribe el total de la factura"}
+        if total <= 0:
+            return {"ok": False, "error": "El total debe ser mayor que 0"}
+        if total > 500_000_000:
+            return {"ok": False, "error": "Ese total es demasiado grande: revisa los ceros"}
+        try:
+            fecha = dt.date.fromisoformat(str(d.get("fecha") or dt.date.today().isoformat())[:10])
+        except ValueError:
+            return {"ok": False, "error": "La fecha de la compra no es válida"}
+        if fecha > dt.date.today():
+            return {"ok": False, "error": "La fecha de la compra no puede ser un día que todavía no llega"}
+        modalidad = "credito" if d.get("modalidad") == "credito" else "contado"
+        fecha_pago = None
+        if modalidad == "credito":
+            try:
+                fecha_pago = dt.date.fromisoformat(str(d.get("fecha_pago"))[:10]).isoformat() if d.get("fecha_pago") else self._fin_de_mes(fecha)
+            except ValueError:
+                return {"ok": False, "error": "La fecha de pago no es válida"}
+            if fecha_pago < fecha.isoformat():
+                return {"ok": False, "error": "La fecha de pago no puede ser antes de la compra"}
+        categoria = " ".join(str(d.get("categoria") or "").split())
+        numero = " ".join(str(d.get("numero") or "").split())
+        notas = " ".join(str(d.get("notas") or "").split())
+        contacto = " ".join(str(d.get("contacto") or "").split())
+        with conectar() as con:
+            pid = self._proveedor_id(con, proveedor, contacto)
+            if numero:
+                rep = con.execute("SELECT id FROM facturas WHERE anulada=0 AND proveedor_id=? AND numero=? AND id != ?",
+                                  (pid, numero, int(d.get("id") or 0))).fetchone()
+                if rep:
+                    return {"ok": False, "error": f"La factura {numero} de {proveedor} ya está registrada"}
+            if not d.get("id") and not d.get("confirmar_repetida"):
+                parecida = con.execute("""SELECT id FROM facturas WHERE anulada=0 AND proveedor_id=? AND fecha=? AND total=?""",
+                                       (pid, fecha.isoformat(), total)).fetchone()
+                if parecida:
+                    return {"ok": False, "repetida": True,
+                            "error": f"Ya hay una factura de {proveedor} del mismo día por el mismo total. ¿Es otra distinta?"}
+            if d.get("id"):
+                f = con.execute("SELECT * FROM facturas WHERE id=? AND anulada=0", (int(d["id"]),)).fetchone()
+                if not f:
+                    return {"ok": False, "error": "Esa factura ya no existe"}
+                pagado = con.execute("SELECT COALESCE(SUM(monto),0) FROM pagos_factura WHERE factura_id=?", (f["id"],)).fetchone()[0]
+                if modalidad == "credito" and total < pagado - 0.005:
+                    return {"ok": False, "error": f"Ya se le abonaron {pagado:,.0f}: el total no puede ser menor".replace(",", ".")}
+                con.execute("""UPDATE facturas SET proveedor_id=?, fecha=?, numero=?, descripcion=?, categoria=?, total=?, modalidad=?,
+                               fecha_pago=?, notas=? WHERE id=?""",
+                            (pid, fecha.isoformat(), numero, descripcion, categoria, total, modalidad, fecha_pago, notas, f["id"]))
+                fid = f["id"]
+            else:
+                fid = con.execute("""INSERT INTO facturas (proveedor_id, fecha, numero, descripcion, categoria, total, modalidad, fecha_pago, notas, creado)
+                                     VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                                  (pid, fecha.isoformat(), numero, descripcion, categoria, total, modalidad, fecha_pago, notas, ahora())).lastrowid
+        return {"ok": True, "id": fid}
+
+    def guardar_foto_factura(self, fid: int, b64: str):
+        import base64
+        try:
+            datos = base64.b64decode(str(b64).split(",")[-1])
+        except ValueError:
+            return {"ok": False, "error": "La imagen no es válida"}
+        if not datos.startswith(b"\xff\xd8"):
+            return {"ok": False, "error": "La imagen debe ser JPEG"}
+        with conectar() as con:
+            f = con.execute("SELECT foto FROM facturas WHERE id=?", (int(fid),)).fetchone()
+            if not f:
+                return {"ok": False, "error": "Factura no encontrada"}
+            nombre = f"factura{int(fid)}_{uuid.uuid4().hex[:8]}.jpg"
+            (FOTOS_DIR / nombre).write_bytes(datos)
+            con.execute("UPDATE facturas SET foto=? WHERE id=?", (nombre, int(fid)))
+            if f["foto"]:
+                (FOTOS_DIR / f["foto"]).unlink(missing_ok=True)
+        return {"ok": True, "foto": nombre}
+
+    def anular_factura(self, fid: int):
+        with conectar() as con:
+            n = con.execute("UPDATE facturas SET anulada=1 WHERE id=? AND anulada=0", (int(fid),)).rowcount
+        return {"ok": True} if n else {"ok": False, "error": "Esa factura ya no existe"}
+
+    def pagar_facturas(self, ids: list, monto=None, metodo: str = "Efectivo", nota: str = ""):
+        """Paga lo que se debe de una o varias facturas a crédito (todas juntas: «Pagué todo»).
+        Con `monto` y una sola factura es un abono parcial."""
+        ids = [int(x) for x in ids or []]
+        if not ids:
+            return {"ok": False, "error": "Elige qué factura pagar"}
+        metodo = " ".join(str(metodo or "Efectivo").split()) or "Efectivo"
+        with conectar() as con:
+            fs = [f for f in self._facturas(con, f"f.id IN ({','.join('?' * len(ids))}) AND f.anulada = 0 AND f.modalidad = 'credito'", ids)
+                  if not f["saldada"]]
+            if not fs:
+                return {"ok": False, "error": "Esas facturas ya están pagadas"}
+            if monto not in (None, ""):
+                if len(fs) != 1:
+                    return {"ok": False, "error": "Un abono parcial es para una sola factura"}
+                try:
+                    monto = round(float(monto), 2)
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "El abono no es un número válido"}
+                if monto <= 0:
+                    return {"ok": False, "error": "El abono debe ser mayor que 0"}
+                if monto > fs[0]["debe"] + 0.005:
+                    return {"ok": False, "error": f"Solo se le deben {fs[0]['debe']:,.0f} de esta factura".replace(",", ".")}
+                pagos = [(fs[0], monto)]
+            else:
+                pagos = [(f, f["debe"]) for f in fs]
+            for f, m in pagos:
+                con.execute("INSERT INTO pagos_factura (factura_id, fecha, monto, metodo, nota) VALUES (?,?,?,?,?)",
+                            (f["id"], ahora(), m, metodo, " ".join(str(nota or "").split())))
+        return {"ok": True, "pagado": round(sum(m for _, m in pagos), 2), "facturas": len(pagos)}
+
+    def cambiar_fecha_pago(self, ids: list, fecha_pago: str):
+        """Juntar o separar deudas: pone la misma fecha de pago a varias facturas."""
+        try:
+            fp = dt.date.fromisoformat(str(fecha_pago)[:10]).isoformat()
+        except ValueError:
+            return {"ok": False, "error": "La fecha no es válida"}
+        ids = [int(x) for x in ids or []]
+        with conectar() as con:
+            con.executemany("UPDATE facturas SET fecha_pago=? WHERE id=? AND modalidad='credito' AND anulada=0", [(fp, i) for i in ids])
+        return {"ok": True}
+
+    def proveedores_resumen(self, periodo: str = "mes", ref: str | None = None, q: str = ""):
+        """Deudas por pagar (juntas por proveedor y fecha), lo invertido en compras frente a lo vendido en el periodo,
+        por proveedor y por categoría, y las facturas del periodo."""
+        desde, hasta, etiqueta, _ = rango_periodo(periodo, ref)
+        hoy = dt.date.today().isoformat()
+        with conectar() as con:
+            todas = self._facturas(con, "f.anulada = 0")
+            vendido = con.execute("SELECT COALESCE(SUM(total),0), COALESCE(SUM(costo),0) FROM ventas WHERE anulada=0 AND fecha >= ? AND fecha < ?",
+                                  (desde, hasta)).fetchone()
+            pagado_periodo = con.execute("SELECT COALESCE(SUM(monto),0) FROM pagos_factura WHERE fecha >= ? AND fecha < ?",
+                                         (desde, hasta)).fetchone()[0]
+        rap = self._rapido_dia(desde, hasta)
+        deudas = [f for f in todas if f["modalidad"] == "credito" and not f["saldada"]]
+        grupos = {}
+        for f in deudas:
+            g = grupos.setdefault((f["proveedor_id"], f["fecha_pago"]), {"proveedor": f["proveedor"], "proveedor_id": f["proveedor_id"],
+                                                                         "contacto": f["contacto"], "fecha_pago": f["fecha_pago"], "total": 0.0, "facturas": []})
+            g["total"] = round(g["total"] + f["debe"], 2)
+            g["facturas"].append(f)
+        for g in grupos.values():
+            g["dias"] = (dt.date.fromisoformat(g["fecha_pago"]) - dt.date.fromisoformat(hoy)).days
+        del_periodo = [f for f in todas if desde[:10] <= f["fecha"] < hasta[:10]]
+        tokens = normalizar(q).split()
+        if tokens:
+            del_periodo = [f for f in del_periodo if coincidencia(tokens, f"{f['proveedor']} {f['categoria']} {f['numero']} {f['notas']}",
+                                                                 [f["descripcion"]])]
+        invertido = round(sum(f["total"] for f in del_periodo), 2)
+        vend = round(vendido[0] + rap["total"], 2)
+        por_prov, por_cat = {}, {}
+        for f in del_periodo:
+            por_prov[f["proveedor"]] = round(por_prov.get(f["proveedor"], 0) + f["total"], 2)
+            c = f["categoria"] or "Sin categoría"
+            por_cat[c] = round(por_cat.get(c, 0) + f["total"], 2)
+        return {
+            "etiqueta": etiqueta, "desde": desde, "hasta": hasta,
+            "deudas": sorted(grupos.values(), key=lambda g: (g["fecha_pago"], normalizar(g["proveedor"]))),
+            "debe_total": round(sum(g["total"] for g in grupos.values()), 2),
+            "invertido": invertido, "contado": round(sum(f["total"] for f in del_periodo if f["modalidad"] == "contado"), 2),
+            "credito": round(sum(f["total"] for f in del_periodo if f["modalidad"] == "credito"), 2),
+            "pagado_periodo": round(pagado_periodo, 2), "vendido": vend, "costo_vendido": round(vendido[1], 2),
+            "ganancia_ventas": round(vendido[0] - vendido[1] + rap["ganancia"], 2),
+            "diferencia": round(vend - invertido, 2),
+            "por_proveedor": sorted(({"nombre": k, "total": v} for k, v in por_prov.items()), key=lambda x: -x["total"]),
+            "por_categoria": sorted(({"nombre": k, "total": v} for k, v in por_cat.items()), key=lambda x: -x["total"]),
+            "facturas": del_periodo,
+        }
+
+    def deudas_por_vencer(self, dias: int = 1):
+        """Para el aviso de Inicio: deudas con proveedores que vencen hoy, mañana o ya vencieron."""
+        r = self.proveedores_resumen("dia")
+        return [g for g in r["deudas"] if g["dias"] <= dias]
 
     # ================================================================ APARTADOS (separados)
     # Se pueden hacer desde Ventas (productos del inventario: el stock queda reservado) o desde
@@ -2231,6 +2776,11 @@ class Api:
                    FROM productos WHERE activo=1""").fetchone()
             res.update(dict(inv))
         res["recordatorios"] = self.listar_recordatorios()
+        manana = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+        res["rapido"] = self._rapido_dia(hoy, manana)
+        res["gastos"] = self.gastos_dia(hoy)
+        res["deudas"] = self.deudas_por_vencer()
+        res["por_descontar"] = self.rapido_por_descontar()["unidades"]
         return res
 
     # ---------- recordatorios (productos que no hay y hay que conseguir)
