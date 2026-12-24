@@ -552,29 +552,44 @@ function fechaLarga(iso) {
 
 async function pintarRegistros() {
   estado.regFecha = estado.regFecha || hoyISO();
-  const r = await api.historial_registros(estado.regPeriodo, estado.regFecha, estado.qReg);
-  const t = r.totales;
+  estado.regVer = estado.regVer || "todo";
+  const turno = (estado.regTurno = (estado.regTurno || 0) + 1);
+  const r = await api.bitacora(estado.regPeriodo, estado.regFecha, estado.qReg);
+  if (turno !== estado.regTurno) return;
+  const t = r.totales, ver = estado.regVer, q = estado.qReg.trim();
   $("#reg-etiqueta").textContent = r.etiqueta;
-  const k = (titulo, v, d = "") => `<div class="tarjeta"><div class="t">${titulo}</div><div class="v">${v}</div>${d ? `<div class="d">${d}</div>` : ""}</div>`;
+  const k = (titulo, v, d = "", cls = "") => `<div class="tarjeta ${cls}"><div class="t">${titulo}</div><div class="v">${v}</div>${d ? `<div class="d">${d}</div>` : ""}</div>`;
   $("#reg-kpis").innerHTML =
-    k("Productos nuevos", t.nuevos, `${t.reposiciones} reposiciones${t.ajustes ? ` · ${t.ajustes} ajustes` : ""}`) +
-    k("Unidades registradas", t.unidades) +
-    k("Invertido", dinero(t.inversion), "costo del proveedor") +
-    k("Valor a precio de venta", dinero(t.valor_venta)) +
-    k("Ganancia esperada", dinero(t.ganancia_esperada), `margen ${pct(t.margen_pct)}`);
-  const q = estado.qReg.trim();
-  $("#reg-dias").innerHTML = r.dias.length ? r.dias.map((d) => `
-    <div class="panel dia-reg">
-      <div class="dia-cab">
-        <b>${fechaLarga(d.fecha)}</b>
-        <span class="meta">${d.nuevos} nuevo${d.nuevos === 1 ? "" : "s"} · ${d.reposiciones} reposici${d.reposiciones === 1 ? "ón" : "ones"} · ${d.unidades} und.</span>
-        <span class="dia-tot">Invertido <b>${dinero(d.inversion)}</b> · Ganancia esperada <b>${dinero(d.ganancia_esperada)}</b>
-          <span class="${claseMargen(d.margen_pct)}">${pct(d.margen_pct)}</span></span>
-      </div>
+    k("Vendido", dinero(t.total), `${t.n_ventas} venta${t.n_ventas === 1 ? "" : "s"} · ${t.de_rapido} en Vender${t.de_ventas ? ` · ${t.de_ventas} en Ventas` : ""}`) +
+    k("Gastos", t.gastado ? "−" + dinero(t.gastado) : dinero(0), `queda ${dinero(t.queda)}`, "") +
+    k("Mercancía que entró", dinero(t.invertido), `${t.unidades} und. · ${t.nuevos} nuevos · ${t.reposiciones} reposiciones`) +
+    k("Registrados en Vender", t.registrados, "productos nuevos sin pasar o ya pasados") +
+    k("Comprobantes", t.comprobantes, `${t.cambios} cambio${t.cambios === 1 ? "" : "s"} anotado${t.cambios === 1 ? "" : "s"}`);
+  const mostrar = (x) => ver === "todo" || ver === x;
+  const hora = (f) => (f ? new Date(f).toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" }) : "");
+  const bloque = (clave, titulo, icono, n, html) => (mostrar(clave) && n ? `<div class="reg-bloque"><h3>${ico(icono)} ${titulo} <span class="meta">· ${n}</span></h3>${html}</div>` : "");
+  const origenTxt = (v) => v.origen === "rapido"
+    ? `<span class="chip-origen rapido">${ico("zap")} Vender${v.pasada ? ` · pasada a Ventas #${v.pasada}` : ""}</span>`
+    : `<span class="chip-origen ventas">${ico("shopping-cart")} Ventas</span>`;
+  const compBtn = (v) => (v.comprobante
+    ? `<button class="ver-comp" data-r-comp="${esc(v.comprobante)}" data-vid="${v.id}" data-tit="Comprobante de la venta ${v.origen === "rapido" ? "de Vender" : ""} #${v.id}">${ico("paperclip")} Comprobante · subido ${fechaCorta(v.comprobante_hora) === fechaCorta(v.fecha) ? hora(v.comprobante_hora) : `${fechaCorta(v.comprobante_hora)} ${hora(v.comprobante_hora)}`}</button>`
+    : !v.anulada && !["Efectivo", "Apartado"].includes(v.metodo_pago) ? `<span class="falta-comp">${ico("camera")} Falta comprobante</span>` : "");
+  const dias = r.dias.filter((d) => ver === "todo" || (d[ver] || []).length);
+  $("#reg-dias").innerHTML = dias.length ? dias.map((d) => {
+    const ventas = bloque("ventas", "Ventas", "receipt", d.ventas.length, `<ul class="reg-lista">${d.ventas.map((v) => `
+      <li class="${v.anulada ? "anulada" : ""} ${v.origen === "rapido" ? "de-rapido" : ""}">
+        <span class="reg-hora">${hora(v.fecha)}</span>
+        <span class="reg-cuerpo">
+          <span>${v.items.map((i) => `${i.cantidad}× ${resaltar(i.nombre, q)}`).join(" · ")}${v.nota ? ` <span class="meta">· ${esc(v.nota)}</span>` : ""}</span>
+          <span class="meta">${origenTxt(v)} #${v.id} · ${esc(v.metodo_pago)}${v.descuento ? ` · descuento ${dinero(v.descuento)}` : ""}${v.anulada ? " · <b class='error-txt'>anulada</b>" : ""} ${compBtn(v)}</span>
+        </span>
+        <strong>${dinero(v.total)}</strong>
+      </li>`).join("")}</ul>`);
+    const ingresos = bloque("ingresos", "Mercancía que entró al inventario", "package", d.ingresos.length, `
       <table class="tabla-reg">
         <thead><tr><th>Hora</th><th>Producto</th><th>Movimiento</th><th class="n">Und.</th><th class="n">Costo u.</th>
-          <th class="n">Precio u.</th><th class="n">Invertido</th><th class="n">Ganancia u.</th><th class="n">Margen</th></tr></thead>
-        <tbody>${d.registros.map((f) => {
+          <th class="n">Precio u.</th><th class="n">Invertido</th><th class="n">Margen</th></tr></thead>
+        <tbody>${d.ingresos.map((f) => {
           const [nom, cls, tip] = MOVIMIENTO[f.movimiento];
           return `<tr class="${f.activo ? "" : "archivado"}">
             <td class="meta">${f.fecha.slice(11, 16)}</td>
@@ -585,13 +600,48 @@ async function pintarRegistros() {
             <td class="n">${dinero(f.costo_unit)}</td>
             <td class="n">${dinero(f.precio_unit)}</td>
             <td class="n">${f.cantidad > 0 ? dinero(f.inversion) : "—"}</td>
-            <td class="n">${dinero(f.ganancia_unit)}</td>
             <td class="n"><span class="${claseMargen(f.margen_pct)}">${f.precio_unit ? pct(f.margen_pct) : "—"}</span></td>
           </tr>`;
         }).join("")}</tbody>
-      </table>
-    </div>`).join("")
-    : `<div class="panel"><p class="vacio">${q ? "Ningún registro coincide con la búsqueda." : "No se registró mercancía en este periodo."}</p></div>`;
+      </table>`);
+    const registrados = bloque("registrados", "Productos registrados en Vender", "zap", d.registrados.length, `<ul class="reg-lista">${d.registrados.map((p) => `
+      <li><span class="reg-hora">${hora(p.fecha)}</span>
+        <span class="reg-cuerpo"><span>${resaltar(p.nombre, q)}</span>
+          <span class="meta">${p.costo ? `proveedor ${dinero(p.costo)} · ` : ""}${p.pasado ? "ya pasó al inventario" : "<span class='aviso-txt'>aún en Vender (sin stock)</span>"}</span></span>
+        <strong>${dinero(p.precio)}</strong></li>`).join("")}</ul>`);
+    const comprobantes = bloque("comprobantes", "Comprobantes subidos", "paperclip", d.comprobantes.length, `<ul class="reg-lista">${d.comprobantes.map((c) => `
+      <li><span class="reg-hora">${hora(c.hora)}</span>
+        <span class="reg-cuerpo"><span>Venta ${c.origen === "rapido" ? "de Vender" : "de Ventas"} #${c.venta} · ${esc(c.metodo_pago)}</span>
+          <span class="meta">subido el ${fechaCorta(c.hora)} a las ${hora(c.hora)}</span></span>
+        <span><button class="ver-comp" data-r-comp="${esc(c.comprobante)}" data-vid="${c.venta}" data-tit="Comprobante de la venta #${c.venta}">${ico("paperclip")} Ver</button> <strong>${dinero(c.total)}</strong></span></li>`).join("")}</ul>`);
+    const gastos = bloque("gastos", "Gastos", "wallet", d.gastos.length, `<ul class="reg-lista">${d.gastos.map((g) => `
+      <li><span class="reg-hora">${hora(g.fecha)}</span><span class="reg-cuerpo"><span>${esc(g.concepto)}</span><span class="meta">${esc(g.metodo)}</span></span>
+        <strong class="error-txt">−${dinero(g.monto)}</strong></li>`).join("")}</ul>`);
+    const abonos = mostrar("ventas") && d.abonos.length ? `<div class="reg-bloque"><h3>${ico("bookmark")} Abonos de apartados <span class="meta">· ${d.abonos.length}</span></h3><ul class="reg-lista">${d.abonos.map((b) => `
+      <li><span class="reg-hora">${hora(b.fecha)}</span><span class="reg-cuerpo"><span>${esc(b.cliente || "Apartado")}</span><span class="meta">${esc(b.metodo)}</span></span><strong>${dinero(b.monto)}</strong></li>`).join("")}</ul></div>` : "";
+    const cambios = bloque("cambios", "Cambios", "pencil", d.cambios.length, `<ul class="reg-lista">${d.cambios.map((c) => `
+      <li><span class="reg-hora">${hora(c.fecha)}</span><span class="reg-cuerpo"><span>${esc(c.texto)}</span>
+        <span class="meta">${{ cambio: "Edición", anulada: "Venta anulada", eliminado: "Eliminado", gasto: "Gasto borrado" }[c.tipo] || esc(c.tipo)}${c.origen === "rapido" ? ` · ${ico("zap")} Vender` : c.origen === "ventas" ? " · Ventas" : ""}</span></span></li>`).join("")}</ul>`);
+    return `
+    <div class="panel dia-reg">
+      <div class="dia-cab">
+        <b>${fechaLarga(d.fecha)}</b>
+        <button class="link" data-reg-anadir="${d.fecha}">${ico("plus")} Añadir a este día</button>
+      </div>
+      <div class="dia-cols reg-cols">
+        <div><span>Ventas</span><b>${d.n_ventas}</b></div>
+        <div><span>Efectivo</span><b>${dinero(d.efectivo)}</b></div>
+        <div><span>Transferencias</span><b>${dinero(d.transferencias)}</b></div>
+        <div><span>Total vendido</span><b>${dinero(d.total)}</b></div>
+        <div class="gasto ${d.gastado ? "" : "sin"}"><span>Gastos</span><b>${d.gastado ? "−" : ""}${dinero(d.gastado)}</b></div>
+        <div class="tot"><span>Queda del día</span><b>${dinero(d.queda)}</b></div>
+        <div><span>Mercancía</span><b>${dinero(d.invertido)}</b></div>
+      </div>
+      ${ventas}${abonos}${ingresos}${registrados}${comprobantes}${gastos}${cambios}
+    </div>`;
+  }).join("")
+    : `<div class="panel"><p class="vacio">${q ? "Nada coincide con la búsqueda." : "No hay registros en este periodo."}</p></div>`;
+  ponerIconos($("#reg-dias"));
 }
 
 // ------------------------------------------------------------------ VENTAS
@@ -712,8 +762,10 @@ async function mostrarQR(destino) {
 }
 
 function venderDesdeInicio(p) {
-  irA("ventas");
-  agregarAlCarrito(p);
+  if (!p || p.stock <= 0) return aviso("Producto agotado", true);
+  irA("rapido");
+  if (R.tab !== "inicio") rTab("inicio");
+  rAgregar({ origen: "principal", id: p.id, nombre: p.nombre_completo || p.nombre, precio: p.precio, stock: p.stock });
 }
 
 async function cobrar() {
@@ -886,6 +938,13 @@ function enlazar() {
     pintarRegistros();
   }));
   $("#buscar-reg").addEventListener("input", debounce((e) => { estado.qReg = e.target.value; pintarRegistros(); }));
+  $$("#reg-ver button").forEach((b) => b.addEventListener("click", () => {
+    estado.regVer = b.dataset.ver;
+    $$("#reg-ver button").forEach((x) => x.classList.toggle("activo", x === b));
+    pintarRegistros();
+  }));
+  $("#reg-anadir").onclick = () => anadirADia();
+  $("#reg-dias").addEventListener("click", (e) => { const b = e.target.closest("[data-reg-anadir]"); if (b) anadirADia(b.dataset.regAnadir); });
   $("#fecha-ref").value = estado.fechaRef;
   $("#fecha-ref").onchange = (e) => { estado.fechaRef = e.target.value || hoyISO(); pintarReportes(); };
   $$("#periodos button").forEach((b) => b.addEventListener("click", () => {
@@ -906,7 +965,7 @@ function enlazar() {
       const id = { inicio: "#buscar-inicio", ventas: "#buscar-hist", inventario: "#buscar-prod" }[estado.vista];
       if (id) $(id).focus(); else irA("inicio");
     }
-    if (e.altKey && "1234".includes(e.key)) irA(["inicio", "inventario", "ventas", "reportes"][+e.key - 1]);
+    if (e.altKey && "1234".includes(e.key)) irA(["inicio", "inventario", "rapido", "reportes"][+e.key - 1]);
     if (e.altKey && e.key.toLowerCase() === "r") { e.preventDefault(); irA("rapido"); }
   });
 }

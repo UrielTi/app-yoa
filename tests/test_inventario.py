@@ -561,6 +561,7 @@ class TestRapido(Base):
 
     def test_registrar_ventas_de_un_dia_pasado(self):
         import datetime as dt
+        import datetime as dt
         ayer = (dt.date.today() - dt.timedelta(days=1)).isoformat()
         manana = (dt.date.today() + dt.timedelta(days=1)).isoformat()
         r = self.api.rapido_guardar_producto({"nombre": "Cargador olvidado", "precio": 20000, "fecha": ayer})
@@ -895,6 +896,7 @@ class TestApartados(Base):
 
     def test_ventas_principales_del_dia_en_el_registro_rapido(self):
         import datetime as dt
+        import datetime as dt
         ayer = (dt.date.today() - dt.timedelta(days=1)).isoformat()
         pid = self.producto(stock=5, precio=20000)
         r = self.api.registrar_venta([{"id": pid, "cantidad": 1}], "", "Bancolombia", 0, ayer)
@@ -1042,3 +1044,41 @@ class TestActualizador(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRegistrosYReportes(Base):
+    def test_reportes_cuentan_lo_vendido_en_rapido(self):
+        a = self.api.guardar_producto({"tipo": "Vidrio", "refs": ["A15"], "costo": 3000, "precio": 15000, "stock": 5})["id"]
+        r = self.api.rapido_guardar_producto({"nombre": "popsocket", "precio": 12000})["id"]
+        self.api.rapido_registrar_venta([{"origen": "principal", "id": a, "precio": 15000}], "Nequi")
+        self.api.rapido_registrar_venta([{"origen": "rapido", "id": r, "precio": 12000}], "Efectivo")
+        self.api.registrar_venta([{"id": a, "cantidad": 1}], "", "Efectivo")
+        t = self.api.resumen("dia")["totales"]
+        self.assertEqual((t["ventas"], t["total"], t["unidades"]), (3, 42000, 3))
+        # la ganancia solo con lo que tiene precio proveedor: 2 vidrios × 12.000
+        self.assertEqual(t["ganancia"], 24000)
+        self.assertEqual(t["rapido"]["sin_costo"], 1)
+        # el tablero de Inicio no cuenta lo rápido dos veces
+        tb = self.api.tablero()
+        self.assertEqual(tb["dia"]["total"] + tb["rapido"]["total"], 42000)
+
+    def test_bitacora_del_dia(self):
+        a = self.api.guardar_producto({"tipo": "Vidrio", "refs": ["A15"], "costo": 3000, "precio": 15000, "stock": 5})["id"]
+        v = self.api.rapido_registrar_venta([{"origen": "principal", "id": a, "precio": 15000}], "Nequi")
+        self.api.rapido_guardar_comprobante(v["id"], b"\xff\xd8foto")
+        self.api.crear_gasto("Almuerzo", 10000)
+        self.api.guardar_producto({"id": a, "tipo": "Vidrio", "refs": ["A15"], "costo": 3000, "precio": 16000})
+        import datetime as dt
+        ayer = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+        self.assertTrue(self.api.entrada_stock(a, 4, 2500, "llegó", ayer)["ok"])
+        self.assertFalse(self.api.entrada_stock(a, "diez")["ok"])
+        self.assertFalse(self.api.entrada_stock(a, 3, None, "", "2999-01-01")["ok"])
+        b = self.api.bitacora("mes")
+        hoy, ay = b["dias"][0], next(d for d in b["dias"] if d["fecha"] == ayer)
+        self.assertEqual(hoy["ventas"][0]["origen"], "rapido")
+        self.assertEqual(len(hoy["comprobantes"]), 1)
+        self.assertTrue(hoy["comprobantes"][0]["hora"])
+        self.assertEqual((hoy["total"], hoy["gastado"], hoy["queda"]), (15000, 10000, 5000))
+        self.assertTrue(any("precio $15.000 → $16.000" in c["texto"] for c in hoy["cambios"]))
+        self.assertEqual(ay["ingresos"][0]["cantidad"], 4)
+        self.assertEqual(self.api.listar_productos("")[0]["stock"], 8)

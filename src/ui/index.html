@@ -9,10 +9,10 @@
 <body>
 <aside class="nav">
   <div class="marca">Inventario</div>
-  <button data-vista="rapido" data-ico="zap" class="nav-rapido" title="Modo rápido: registrar y vender al instante (Alt+R)">Rápido</button>
+  <button data-vista="rapido" data-ico="zap" class="nav-rapido" title="Vender y registrar al instante (Alt+R)">Vender</button>
   <button data-vista="inicio" class="activo" data-ico="house">Inicio</button>
   <button data-vista="inventario" data-ico="package">Inventario</button>
-  <button data-vista="ventas" data-ico="shopping-cart">Ventas</button>
+  <button data-vista="ventas" data-ico="shopping-cart" hidden>Ventas</button>
   <button data-vista="proveedores" data-ico="truck">Proveedores</button>
   <button data-vista="reportes" data-ico="chart-column">Reportes</button>
   <button data-vista="registros" data-ico="clipboard-list">Registros</button>
@@ -79,7 +79,17 @@
       </div>
       <input type="date" id="reg-fecha">
       <input class="buscar" id="buscar-reg" placeholder="Filtrar por producto, referencia o código…">
+      <button class="primario" id="reg-anadir" data-ico="plus" title="Registrar una venta, un gasto o mercancía en un día que ya pasó">Añadir a un día</button>
     </header>
+    <div class="segmentado reg-ver" id="reg-ver">
+      <button data-ver="todo" class="activo">Todo</button>
+      <button data-ver="ventas">Ventas</button>
+      <button data-ver="ingresos">Mercancía que entró</button>
+      <button data-ver="registrados">Registrados en Vender</button>
+      <button data-ver="comprobantes">Comprobantes</button>
+      <button data-ver="gastos">Gastos</button>
+      <button data-ver="cambios">Cambios</button>
+    </div>
     <h2 class="etiqueta-periodo" id="reg-etiqueta"></h2>
     <div class="tarjetas" id="reg-kpis"></div>
     <div id="reg-dias"></div>
@@ -139,14 +149,13 @@
   <!-- RÁPIDO: modo aparte con base propia (rapido.db); el inventario principal solo se lee -->
   <section id="v-rapido" class="vista">
     <header>
-      <h1 class="rapido-tit" data-ico="zap">Rápido</h1>
+      <h1 class="rapido-tit" data-ico="zap">Vender</h1>
       <span class="r-aparte" title="Las ventas quedan en Rápido hasta pasarlas a Ventas. Lo que ya está en el inventario descuenta su stock al venderlo.">Base aparte · lo del inventario descuenta su stock</span>
     </header>
     <div class="segmentado r-tabs" id="r-tabs">
-      <button data-t="inicio" class="activo">Inicio rápido</button>
+      <button data-t="inicio" class="activo">Vender</button>
       <button data-t="inventario">Inventario rápido</button>
       <button data-t="registro">Registro rápido</button>
-      <button data-t="metricas">Métricas rápidas</button>
     </div>
     <div class="r-pend" id="r-pend" hidden></div>
     <div id="r-descontar"></div>

@@ -508,3 +508,93 @@ function enlazarExtras() {
     }
   });
 }
+
+
+/* ================================================================ AÑADIR A UN DÍA PASADO (desde Registros)
+ * Venta → Vender en ese día · Gasto → gastos de ese día · Mercancía → entra stock con esa fecha. */
+function anadirADia(dia = "") {
+  const ayer = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.toLocaleDateString("en-CA"); })();
+  let fecha = dia || ayer;
+  const opcion = (k, icono, tit, txt) => `<button type="button" class="ad-op" data-ad="${k}">${ico(icono)}<span><b>${tit}</b><span class="meta">${txt}</span></span></button>`;
+  const v = ventana({
+    titulo: "Añadir a un día", icono: "plus",
+    cuerpo: `<label class="campo"><span>¿Qué día?</span><input type="date" id="ad-fecha" value="${fecha}" max="${hoyISO()}"></label>
+      <p class="meta" id="ad-dia"></p>
+      <div class="ad-ops">
+        ${opcion("venta", "zap", "Una venta", "Se abre Vender en ese día: buscas el producto, cobras y queda con esa fecha")}
+        ${opcion("gasto", "wallet", "Un gasto", "Plata que salió ese día (almuerzo, transporte…)")}
+        ${opcion("mercancia", "package", "Mercancía que entró", "Unidades de un producto del inventario que llegaron ese día")}
+      </div>`,
+    botones: [{ texto: "Cerrar" }],
+    alAbrir: (dlg, error) => {
+      const pintarDia = () => ($("#ad-dia").textContent = fecha ? `${fechaLarga(fecha)}${fecha === hoyISO() ? " (hoy)" : ""}` : "");
+      pintarDia();
+      $("#ad-fecha").onchange = (e) => { fecha = e.target.value; error(""); pintarDia(); };
+      dlg.querySelector(".ad-ops").onclick = (e) => {
+        const b = e.target.closest("[data-ad]");
+        if (!b) return;
+        if (!fecha) return error("Elige el día");
+        if (fecha > hoyISO()) return error("Ese día todavía no llega");
+        const que = b.dataset.ad;
+        dlg.close();
+        if (que === "venta") {
+          irA("rapido");
+          if (fecha === hoyISO()) { rTab("inicio"); return; }
+          R.tab = "registro";
+          rEntrarPasado(fecha);
+        } else if (que === "gasto") abrirGastos(fecha);
+        else entradaEnDia(fecha);
+      };
+    },
+  });
+  return v;
+}
+
+function entradaEnDia(fecha) {
+  let prod = null, lista = [];
+  ventana({
+    titulo: `Mercancía que entró · ${fechaLarga(fecha)}`, icono: "package",
+    cuerpo: `<div class="ff">
+      <label class="campo"><span>Producto del inventario *</span><input id="en-buscar" placeholder="Busca: vidrio a15, cargador tipo c…" autocomplete="off"></label>
+      <ul class="sugerencias en-sug" id="en-sug"></ul>
+      <p id="en-prod" class="meta">Si el producto todavía no existe, créalo primero en Inventario.</p>
+      <div class="ff-2">
+        <label class="campo"><span>¿Cuántas unidades entraron? *</span><input id="en-cant" inputmode="numeric" placeholder="Ej.: 10"></label>
+        <label class="campo"><span>Precio proveedor por unidad</span><input id="en-costo" inputmode="numeric" placeholder="$"></label>
+      </div>
+      <label class="campo"><span>Nota (opcional)</span><input id="en-nota" placeholder="Ej.: llegó de Accesorios Juan"></label>
+    </div>`,
+    botones: [{ texto: "Cancelar" }, { texto: "Guardar entrada", clase: "primario", ico: "check", accion: async () => {
+      if (!prod) return { ok: false, error: "Elige el producto de la lista" };
+      const cant = parseInt($("#en-cant").value, 10);
+      if (!Number.isInteger(cant) || cant < 1) return { ok: false, error: "Escribe cuántas unidades entraron (1 o más)" };
+      if (cant > 500 && !confirm(`¿Seguro que entraron ${cant} unidades de «${prod.nombre_completo}»?`)) return false;
+      const costoTxt = $("#en-costo").value.trim();
+      const costo = costoTxt ? pesosNum(costoTxt) : null;
+      if (costoTxt && !(costo >= 0)) return { ok: false, error: "El precio proveedor debe ser un número" };
+      if (costo && prod.precio && costo > prod.precio && !confirm("El precio proveedor es mayor que el de venta. ¿Guardar igual?")) return false;
+      const r = await api.entrada_stock(prod.id, cant, costo, $("#en-nota").value.trim(), fecha);
+      if (r.ok) { aviso(`Entraron ${cant} de «${prod.nombre_completo}» el ${fechaDiaCorta(fecha)}`); refrescar(); }
+      return r;
+    } }],
+    alAbrir: () => {
+      const buscar = debounce(async () => {
+        const q = $("#en-buscar").value.trim();
+        lista = q ? (await api.listar_productos(q)).slice(0, 8) : [];
+        $("#en-sug").innerHTML = lista.map((p, i) => `<li data-i="${i}"><span><b>${esc(p.nombre_completo)}</b></span><span class="meta">${p.stock} en stock · ${dinero(p.precio)}</span></li>`).join("");
+      }, 200);
+      $("#en-buscar").oninput = () => { prod = null; buscar(); };
+      $("#en-sug").onclick = (e) => {
+        const li = e.target.closest("[data-i]");
+        if (!li) return;
+        prod = lista[+li.dataset.i];
+        $("#en-buscar").value = prod.nombre_completo;
+        $("#en-sug").innerHTML = "";
+        $("#en-prod").innerHTML = `Hoy tiene <b>${prod.stock}</b> en stock · proveedor ${dinero(prod.costo)} · venta ${dinero(prod.precio)}`;
+        if (!$("#en-costo").value) $("#en-costo").value = prod.costo || "";
+        $("#en-cant").focus();
+      };
+      $("#en-buscar").focus();
+    },
+  });
+}

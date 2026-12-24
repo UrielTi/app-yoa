@@ -26,7 +26,8 @@ async function pintarRapido() {
   rPintarPendientes(p);
   avisoDescontar("#r-descontar", desc.unidades);
   rUbicarVenta();
-  await { inicio: rInicio, inventario: rInventario, registro: rRegistro, metricas: rMetricas }[R.tab]();
+  if (R.tab === "metricas") R.tab = "inicio";   // Métricas rápidas se quitó: todo está en Reportes
+  await { inicio: rInicio, inventario: rInventario, registro: rRegistro }[R.tab]();
 }
 
 /* La ventana de vender es una sola: vive en Inicio rápido, o en Registro rápido mientras se
@@ -91,7 +92,7 @@ function rPintarPendientes(p) {
 async function rIrAPasar() {
   const p = R.pend || (await api.pendientes_rapido());
   if (p.productos) { irA("inventario"); await abrirExtraerProductos(); }
-  else if (p.ventas) { irA("ventas"); await abrirExtraerVentas(); }
+  else if (p.ventas) await abrirExtraerVentas();
 }
 
 function rTab(t) {
@@ -856,7 +857,7 @@ function enlazarRapido() {
   document.addEventListener("click", async (e) => {
     const c = e.target.closest("[data-r-comp]");
     if (c && estado.movil?.ok) {
-      $("#comp-titulo").textContent = `Comprobante de la venta rápida #${c.dataset.vid}`;
+      $("#comp-titulo").textContent = c.dataset.tit || `Comprobante de la venta rápida #${c.dataset.vid}`;
       $("#comp-img").src = `${estado.movil.base}/fotos/${c.dataset.rComp}?t=${estado.movil.token}`;
       return $("#modal-comprobante").showModal();
     }

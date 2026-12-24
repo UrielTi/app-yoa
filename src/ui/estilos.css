@@ -845,3 +845,32 @@ label.chk input { width: auto; }
 .ff-prev { max-height: 160px; max-width: 100%; border-radius: 8px; border: 1px solid var(--borde); align-self: flex-start; }
 .pg-total { font-size: 16px; }
 .dia-cols .gasto.sin b { color: var(--texto-2); }
+
+/* ---------- Registros: bitácora completa por día */
+.reg-ver { margin: 0 0 12px; flex-wrap: wrap; }
+.reg-cols { grid-template-columns: repeat(7, 1fr); }
+.reg-bloque { border-top: 1px solid var(--borde); }
+.reg-bloque h3 { margin: 0; padding: 12px 18px 4px; font-size: 13px; text-transform: uppercase; letter-spacing: .03em; color: var(--texto-2); display: flex; gap: 6px; align-items: center; }
+.reg-bloque h3 svg.ico { width: 15px; height: 15px; }
+.reg-lista { list-style: none; margin: 0; padding: 0 0 6px; }
+.reg-lista li { display: flex; gap: 14px; align-items: flex-start; padding: 8px 18px; border-top: 1px dashed var(--borde); }
+.reg-lista li:first-child { border-top: 0; }
+.reg-lista li.anulada { opacity: .55; }
+.reg-lista li.anulada strong { text-decoration: line-through; }
+.reg-hora { width: 64px; flex: none; font-size: 12px; color: var(--texto-2); padding-top: 2px; font-variant-numeric: tabular-nums; }
+.reg-cuerpo { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.reg-cuerpo .meta { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.reg-lista strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.reg-lista li.de-rapido > .reg-cuerpo > span:first-child { color: var(--aviso); }
+.chip-origen { display: inline-flex; gap: 4px; align-items: center; padding: 0 8px; border-radius: 99px; font-size: 12px; font-weight: 600; }
+.chip-origen svg.ico { width: 12px; height: 12px; }
+.chip-origen.rapido { background: color-mix(in srgb, var(--aviso) 16%, transparent); color: var(--aviso); }
+.chip-origen.ventas { background: var(--hover); color: var(--texto-2); }
+.reg-lista .ver-comp { font-size: 12px; padding: 1px 8px; }
+.ad-ops { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.ad-op { display: flex; gap: 12px; align-items: center; text-align: left; padding: 12px 14px; border-radius: 10px; }
+.ad-op > svg.ico { width: 22px; height: 22px; color: var(--acento); flex: none; }
+.ad-op > span { display: flex; flex-direction: column; gap: 2px; }
+.en-sug { position: static; max-height: 220px; overflow: auto; }
+.en-sug:empty { display: none; }
+@media (max-width: 1100px) { .reg-cols { grid-template-columns: repeat(4, 1fr); } }

@@ -19,10 +19,12 @@ async function pintarReportes() {
   if (turno !== estado.repTurno) return;
   const t = r.totales;
   $("#etiqueta-periodo").textContent = r.etiqueta;
-  const margen = t.total ? Math.round((t.ganancia / t.total) * 100) : 0;
+  const conCosto = t.total - (t.rapido?.venta_sin_costo || 0);   // el margen, solo sobre lo que tiene precio proveedor
+  const margen = conCosto > 0 ? Math.round((t.ganancia / conCosto) * 100) : 0;
   $("#rep-kpis").innerHTML =
-    kpi("Total vendido", pesos(t.total), m.total > t.total ? `+ ${pesos(m.total - t.total)} en Rápido sin pasar` : "") +
-    kpi("Ganancia bruta", pesos(t.ganancia), `margen <span class="${claseMargen(margen)}">${margen}%</span>`) +
+    kpi("Total vendido", pesos(t.total), t.rapido?.total ? `incluye ${pesos(t.rapido.total)} vendido en ${ico("zap")} Vender` : "") +
+    kpi("Ganancia bruta", pesos(t.ganancia), `margen <span class="${claseMargen(margen)}">${margen}%</span>` +
+      (t.rapido?.sin_costo ? `<br>sin contar ${t.rapido.sin_costo} und. sin precio proveedor` : "")) +
     kpi("Ventas", t.ventas) + kpi("Unidades", t.unidades) + kpi("Ticket promedio", pesos(t.ticket)) +
     (t.descuentos ? kpi("Descuentos dados", pesos(t.descuentos)) : "");
   $("#top").innerHTML = r.top.length
