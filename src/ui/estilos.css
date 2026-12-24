@@ -905,3 +905,9 @@ label.chk input { width: auto; }
 .r-franja-txt { flex-basis: 100%; margin: 0; }
 .r-franja-txt svg.ico { width: 13px; height: 13px; vertical-align: -2px; }
 .r-franja-caja.ojo { background: color-mix(in srgb, var(--aviso) 10%, transparent); border: 1px solid color-mix(in srgb, var(--aviso) 40%, var(--borde)); border-radius: 10px; padding: 8px 10px; }
+
+/* ---------- Reportes: tipos (azul = en el inventario, naranja = vendido sin registrar) */
+#rep-tipos tr.tipo-reg td:first-child b { color: var(--acento); }
+#rep-tipos tr.tipo-sin td:first-child b, #rep-tipos tr.tipo-sin td.n:nth-child(2), #rep-tipos tr.tipo-sin td.n:nth-child(3) { color: var(--aviso); }
+#rep-tipos tr.tipo-sin-tit td { padding-top: 14px; color: var(--aviso); font-size: 13px; border-top: 1px solid var(--borde); }
+#rep-tipos tr.tipo-sin-tit svg.ico, #rep-tipos .meta svg.ico { width: 12px; height: 12px; vertical-align: -1px; }

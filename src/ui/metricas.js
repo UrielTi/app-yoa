@@ -47,7 +47,7 @@ async function pintarReportes() {
       : ["trimestre", "anio"].includes(estado.periodo) ? `en ${r.serie[pico].k}` : `el ${m.mejor_dia ? `${m.mejor_dia.dia.toLowerCase()} ${fechaCortaDia(m.mejor_dia.fecha)}` : r.serie[pico].k}`}: <b>${pesos(serie[pico_].v)}</b>` : "";
   pintarCuando(m);
   pintarMeta(meta);
-  pintarTipos(m.tipos);
+  pintarTipos(m.tipos, m.sin_registrar);
   pintarReponer(rep);
   ponerIconos($("#v-reportes"));
 }
@@ -174,14 +174,22 @@ function graficoMeta(m) {
 }
 
 /* ---------------------------------------------------------------- tipos y reponer */
-function pintarTipos(tipos) {
+/* Azul: lo que ya está en el inventario (con tipo y margen). Naranja: lo vendido en Vender que
+ * todavía no se registra en el inventario (sin stock ni margen): al pasarlo, cambia a azul. */
+function pintarTipos(tipos, sinReg = []) {
   const max = Math.max(1, ...tipos.map((t) => t.participacion));
-  $("#rep-tipos").innerHTML = tipos.length ? tipos.map((t) => `<tr>
-      <td>${t.estrella ? '<span class="estrella" title="Vende mucho y con buen margen">★</span> ' : ""}<b>${esc(t.tipo)}</b></td>
+  const azul = tipos.map((t) => `<tr class="tipo-reg">
+      <td>${t.estrella ? '<span class="estrella" title="Vende mucho y con buen margen">★</span> ' : ""}<b>${esc(t.tipo)}</b>${t.de_rapido ? ` <span class="meta" title="Vendidas en Vender, de productos que ya están en el inventario">· ${t.de_rapido} en ${ico("zap")}</span>` : ""}</td>
       <td class="n">${t.unidades}</td><td class="n">${pesos(t.total)}</td><td class="n">${pesos(t.ganancia)}</td>
       <td class="n"><span class="${claseMargen(t.margen)}">${t.margen}%</span></td>
-      <td class="barra-celda"><span class="barra-h" style="width:${Math.max(2, (t.participacion / max) * 100)}%"></span><span class="meta"> ${t.participacion}%</span></td></tr>`).join("")
-    : `<tr><td colspan="6" class="vacio">Sin ventas del inventario en este periodo</td></tr>`;
+      <td class="barra-celda"><span class="barra-h" style="width:${Math.max(2, (t.participacion / max) * 100)}%"></span><span class="meta"> ${t.participacion}%</span></td></tr>`).join("");
+  const naranja = sinReg.length ? `<tr class="tipo-sin-tit"><td colspan="6">${ico("zap")} Lo más vendido <b>sin registrar en el inventario</b>
+      <span class="meta">· vendido en Vender, aún sin stock ni precio proveedor: al pasarlo al inventario cuenta en su tipo (azul)</span></td></tr>` +
+    sinReg.slice(0, 10).map((x) => `<tr class="tipo-sin">
+      <td><b>${esc(x.nombre)}</b>${x.tipo && norm(x.tipo) !== norm(x.nombre) ? ` <span class="meta">· ${esc(x.tipo)}</span>` : ""}</td>
+      <td class="n">${x.unidades}</td><td class="n">${pesos(x.total)}</td><td class="n meta">—</td><td class="n meta">—</td>
+      <td class="meta">sin registrar</td></tr>`).join("") : "";
+  $("#rep-tipos").innerHTML = azul + naranja || `<tr><td colspan="6" class="vacio">Sin ventas en este periodo</td></tr>`;
 }
 
 function pintarReponer(r) {

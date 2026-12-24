@@ -1330,24 +1330,50 @@ class Api:
                        "total": round(horas[franja]["total"] + horas[franja + 1]["total"], 2)} if franja is not None else None,
             "mejor_dia": {"fecha": mejor_dia[0].isoformat(), "dia": DIAS_SEMANA[mejor_dia[0].weekday()],
                           "total": round(mejor_dia[1], 2)} if mejor_dia else None,
-            "tipos": self._tipos_vendidos(desde, hasta),
+            **self._tipos_vendidos(desde, hasta),
         }
 
     def _tipos_vendidos(self, desde, hasta):
-        """Qué tipos de producto se venden más y cuáles dejan más margen (ventas del inventario)."""
+        """Qué tipos de producto se venden más y cuáles dejan más margen.
+        Cuenta las ventas de Ventas y las de Vender (Rápido) que aún no se pasan:
+        - lo que ya está en el inventario (o se vendió de él) va por su tipo, con su precio proveedor;
+        - lo registrado solo en Vender (todavía sin stock) va aparte, en «sin_registrar», por producto:
+          cuando se pasa al inventario empieza a contar en su tipo."""
         with conectar() as con:
-            tipo_de = {p["id"]: p["tipo"] or "Sin tipo" for p in self._productos_con_refs(con, "1=1")}
+            prods = {p["id"]: p for p in self._productos_con_refs(con, "1=1")}
             items = filas(con.execute(
                 """SELECT i.producto_id, i.cantidad, i.subtotal, i.costo_unit, v.total AS v_total, v.descuento AS v_desc
                    FROM venta_items i JOIN ventas v ON v.id = i.venta_id
                    WHERE v.anulada = 0 AND v.fecha >= ? AND v.fecha < ?""", (desde, hasta)))
-        tipos = {}
+        tipo_de = lambda pid: (prods.get(pid) or {}).get("tipo") or "Sin tipo"
+        tipos, sin_reg = {}, {}
+        def sumar(tipo, cant, neto, costo, de_rapido):
+            t = tipos.setdefault(tipo, {"unidades": 0, "total": 0.0, "costo": 0.0, "de_rapido": 0})
+            t["unidades"] += cant; t["total"] += neto; t["costo"] += costo
+            if de_rapido:
+                t["de_rapido"] += cant
         for i in items:
             # el descuento de la venta se reparte entre sus productos
             bruto = i["v_total"] + (i["v_desc"] or 0)
             neto = i["subtotal"] * (i["v_total"] / bruto) if bruto else i["subtotal"]
-            t = tipos.setdefault(tipo_de.get(i["producto_id"], "Sin tipo"), {"unidades": 0, "total": 0.0, "costo": 0.0})
-            t["unidades"] += i["cantidad"]; t["total"] += neto; t["costo"] += (i["costo_unit"] or 0) * i["cantidad"]
+            sumar(tipo_de(i["producto_id"]), i["cantidad"], neto, (i["costo_unit"] or 0) * i["cantidad"], False)
+        with conectar_rapido() as rc:
+            ventas = self._r_ventas(rc, "anulada = 0 AND principal_id IS NULL AND fecha >= ? AND fecha < ?", (desde, hasta), 100000)
+            rprods = {r["id"]: r for r in filas(rc.execute("SELECT id, nombre, tipo, costo, principal_id FROM productos"))}
+        for v in ventas:
+            if v["metodo_pago"] == METODO_APARTADO:
+                continue
+            sub = sum(i["subtotal"] for i in v["items"]) or 1
+            for i in v["items"]:
+                neto = i["subtotal"] - (v["descuento"] or 0) * i["subtotal"] / sub
+                rp = rprods.get(i["producto_id"]) if i["origen"] == "rapido" else None
+                pid = i.get("descontado_id") or (i["producto_id"] if i["origen"] == "principal" else (rp or {}).get("principal_id"))
+                if pid and pid in prods:   # ya está en el inventario: cuenta en su tipo, con su precio proveedor
+                    sumar(tipo_de(pid), i["cantidad"], neto, (prods[pid]["costo"] or 0) * i["cantidad"], True)
+                else:                      # registrado solo en Vender: aún sin stock ni costo confiable
+                    k = normalizar(i["nombre"])
+                    x = sin_reg.setdefault(k, {"nombre": i["nombre"], "tipo": (rp or {}).get("tipo") or "", "unidades": 0, "total": 0.0})
+                    x["unidades"] += i["cantidad"]; x["total"] += neto
         total = sum(t["total"] for t in tipos.values()) or 1
         out = []
         for nombre, t in tipos.items():
@@ -1359,7 +1385,10 @@ class Api:
             margen_prom = sum(t["ganancia"] for t in out) / total * 100
             for k, t in enumerate(out):
                 t["estrella"] = k < max(1, len(out) // 2) and t["margen"] >= margen_prom
-        return out
+        for t in out:
+            t["de_rapido"] = tipos[t["tipo"]]["de_rapido"]
+        sin = sorted(({**x, "total": round(x["total"], 2)} for x in sin_reg.values()), key=lambda x: (-x["unidades"], -x["total"]))
+        return {"tipos": out, "sin_registrar": sin}
 
     def guardar_meta(self, mes: str, monto):
         try:

@@ -1109,3 +1109,22 @@ class TestFranjas(Base):
         with mock.patch.object(app.dt, "datetime", wraps=app.dt.datetime) as fake:
             fake.now.return_value = app.dt.datetime.combine(app.dt.date.today(), app.dt.time(11, 0))
             self.assertFalse(self.api.rapido_registrar_venta([{"origen": "principal", "id": a, "precio": 15000}], "Efectivo", franja="18-21")["ok"])
+
+
+
+class TestTiposConVender(Base):
+    def test_tipos_cuentan_vender_y_lo_sin_registrar_va_aparte(self):
+        a = self.producto("Vidrio", ["A15"], costo=3000, precio=15000, stock=10)
+        r = self.api.rapido_guardar_producto({"nombre": "popsocket", "precio": 12000})["id"]
+        self.api.rapido_registrar_venta([{"origen": "principal", "id": a, "precio": 15000, "cantidad": 2}], "Efectivo")
+        self.api.rapido_registrar_venta([{"origen": "rapido", "id": r, "precio": 12000}], "Efectivo")
+        m = self.api.metricas("dia")
+        vidrio = next(t for t in m["tipos"] if t["tipo"] == "Vidrio")
+        self.assertEqual((vidrio["unidades"], vidrio["total"], vidrio["ganancia"], vidrio["de_rapido"]), (2, 30000, 24000, 2))
+        self.assertEqual([(x["nombre"], x["unidades"]) for x in m["sin_registrar"]], [("PopSocket", 1)])
+        # al pasar el producto rápido al inventario, cuenta en su tipo (azul) y sale de «sin registrar»
+        with app.conectar_rapido() as rc:
+            rc.execute("UPDATE productos SET principal_id=? WHERE id=?", (a, r))
+        m = self.api.metricas("dia")
+        self.assertEqual(m["sin_registrar"], [])
+        self.assertEqual(next(t for t in m["tipos"] if t["tipo"] == "Vidrio")["unidades"], 3)
