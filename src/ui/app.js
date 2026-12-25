@@ -215,6 +215,38 @@ function irA(vista) {
   if (foco) $(foco).focus();
 }
 
+/* ---------- Día nuevo: si la app quedó abierta de un día para otro, pide actualizar antes de seguir
+ * vendiendo, para no registrar las ventas de hoy en la pantalla de ayer. */
+const diaLocal = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const DIA_CARGA = diaLocal();
+const fechaDiaNuevo = (iso) => new Date(iso + "T12:00:00").toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long" });
+function avisarDiaNuevo() {
+  if (diaLocal() === DIA_CARGA) return false;
+  const d = $("#modal-dia-nuevo");
+  if (!d.open) {
+    $("#dia-nuevo-txt").textContent = `Hoy es ${fechaDiaNuevo(diaLocal())}.`;
+    $("#dia-nuevo-antes").textContent = fechaDiaNuevo(DIA_CARGA);
+    $("#dia-nuevo-carro").hidden = !((R.modo === "hoy" ? R.carrito : R.carritos.hoy).length || estado.carrito?.length);
+    document.querySelectorAll("dialog[open]").forEach((x) => x.close());   // que quede encima de todo
+    d.showModal();
+  }
+  return true;
+}
+function actualizarDiaNuevo() {
+  try {   // el carrito sobrevive a la recarga
+    sessionStorage.setItem("carritos", JSON.stringify({ rapido: R.modo === "hoy" ? R.carrito : R.carritos.hoy, ventas: estado.carrito || [] }));
+  } catch { /* sin almacenamiento: se recarga igual */ }
+  location.reload();
+}
+function recuperarCarritos() {
+  let c = null;
+  try { c = JSON.parse(sessionStorage.getItem("carritos") || "null"); sessionStorage.removeItem("carritos"); } catch { c = null; }
+  if (!c) return;
+  if (c.rapido?.length) { R.carritos.hoy = c.rapido; if (R.modo === "hoy") R.carrito = c.rapido; }
+  if (c.ventas?.length) estado.carrito = c.ventas;
+  if (c.rapido?.length || c.ventas?.length) aviso("Día nuevo: la app se actualizó y el carrito se conservó");
+}
+
 async function refrescar() {
   const tareas = { inicio: pintarInicio, inventario: pintarInventario, registros: pintarRegistros, ventas: pintarVentas, reportes: pintarReportes, rapido: pintarRapido,
     proveedores: pintarProveedores, anotaciones: pintarAnotaciones };
@@ -769,6 +801,7 @@ function venderDesdeInicio(p) {
 }
 
 async function cobrar() {
+  if (avisarDiaNuevo()) return;
   if (!estado.carrito.length) return aviso("Agrega productos a la venta", true);
   const metodo = estado.metodo === "otra" ? $("#metodo-otro").value.trim() : estado.metodo;
   if (!metodo) {
@@ -1070,7 +1103,14 @@ window.addEventListener("pywebviewready", async () => {
   api.version().then((v) => ($("#version").textContent = "v" + v));
   estado.movil = await api.info_movil();
   await cargarListas();
-  irA("inicio");
+  recuperarCarritos();
+  irA(estado.carrito?.length && !R.carrito.length ? "ventas" : R.carrito.length ? "rapido" : "inicio");
+  // día nuevo con la app abierta: revisa cada 30 s y al volver a la ventana
+  $("#dia-nuevo-ok").onclick = actualizarDiaNuevo;
+  $("#modal-dia-nuevo").addEventListener("cancel", (e) => e.preventDefault());   // Esc no la cierra
+  setInterval(avisarDiaNuevo, 30000);
+  window.addEventListener("focus", avisarDiaNuevo);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) avisarDiaNuevo(); });
   api.buscar_actualizacion().then((u) => {
     if (!u.hay) return;
     $("#update-txt").textContent = `Hay una versión nueva disponible: ${u.version}`;

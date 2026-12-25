@@ -265,6 +265,7 @@ function rPintarTotal() {
 }
 
 function rApartar() {
+  if (avisarDiaNuevo()) return;
   if (!R.carrito.length) { $("#r-buscar").focus(); return aviso("Agrega al menos un producto al carrito", true); }
   if (R.carrito.some((it) => !(it.precio > 0))) return aviso("Revisa los precios: deben ser mayores que 0", true);
   const { subtotal, descuento } = rTotales();
@@ -310,6 +311,7 @@ function rTodoEnInventario() {
 }
 
 async function rCobrar() {
+  if (avisarDiaNuevo()) return;
   if (!R.carrito.length) { $("#r-buscar").focus(); return aviso("Agrega al menos un producto", true); }
   if (R.carrito.some((it) => !(it.precio > 0))) return aviso("Revisa los precios: deben ser mayores que 0", true);
   const metodo = R.metodo === "otra" ? $("#r-metodo-otro").value.trim() : R.metodo;
