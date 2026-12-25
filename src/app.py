@@ -3900,7 +3900,8 @@ Volver a [[Inicio]]
     def movil_yo(self, d: dict, ip: str = ""):
         return {"id": d["id"], "nombre": d["nombre"], "rol": d["rol"], "rol_txt": ROLES.get(d["rol"], d["rol"]),
                 "donde": self.donde(ip), "negocio": self.negocio()["nombre"], "version": VERSION,
-                "pestanas": self.PESTANAS.get(d["rol"], []), "direcciones": self.direcciones(), "metodos": self.metodos_pago()}
+                "pestanas": self.PESTANAS.get(d["rol"], []), "direcciones": self.direcciones(), "metodos": self.metodos_pago(),
+                "tema": self.preferencias().get("tema") or ""}
 
     def movil_hoy(self, rol: str):
         hoy = dt.date.today().isoformat()
@@ -3925,10 +3926,12 @@ Volver a [[Inicio]]
         if ids:
             with conectar() as con:
                 extra = {x["id"]: x for x in filas(con.execute(
-                    f"SELECT id, foto, ubicacion, costo FROM productos WHERE id IN ({','.join('?' * len(ids))})", ids))}
+                    f"""SELECT p.id, p.foto, p.ubicacion, p.costo, t.nombre AS tipo, COALESCE(t.icono,'') AS icono
+                        FROM productos p LEFT JOIN tipos t ON t.id = p.tipo_id WHERE p.id IN ({','.join('?' * len(ids))})""", ids))}
         dueno = rol == "dueno"
         principal = [{"origen": "principal", "id": p["id"], "nombre": p["nombre"], "precio": round(p["precio"] or 0), "stock": p["stock"],
-                      "codigo": p["codigo"], "foto": extra.get(p["id"], {}).get("foto"), "ubicacion": extra.get(p["id"], {}).get("ubicacion") or "",
+                      "codigo": p["codigo"], "foto": extra.get(p["id"], {}).get("foto"),
+                      "tipo": extra.get(p["id"], {}).get("tipo") or "", "icono": extra.get(p["id"], {}).get("icono") or "", "ubicacion": extra.get(p["id"], {}).get("ubicacion") or "",
                       **({"costo": round(extra.get(p["id"], {}).get("costo") or 0)} if dueno else {})} for p in r["principal"][:40]]
         rapidos = [{"origen": "rapido", "id": p["id"], "nombre": p["nombre"], "precio": round(p["precio"] or 0),
                     "stock": p["principal_stock"], "nuevo": not p["extraido"],

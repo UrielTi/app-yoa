@@ -1154,13 +1154,14 @@ class TestIconoSCMoviltec(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             puerto = servidor.iniciar(None, Path(d), self.UI, "tok", 18765)
             base = f"http://127.0.0.1:{puerto}"
-            for ruta, tipo in (("/icono.ico", "image/x-icon"), ("/icono-180.png", "image/png")):
+            for ruta, tipo in (("/icono.ico", "image/x-icon"), ("/icono-180.png", "image/png"), ("/logo.png", "image/png"),
+                               ("/iconos.js", "text/javascript; charset=utf-8")):   # el celular usa el logo y los iconos del PC
                 with urllib.request.urlopen(base + ruta, timeout=5) as r:
                     self.assertEqual(r.headers["Content-Type"], tipo)
                     self.assertEqual(r.read(), (self.UI / ruta[1:]).read_bytes())
             with urllib.request.urlopen(base + "/", timeout=5) as r:
                 self.assertIn(b'href="/icono-180.png"', r.read())
-            for ruta in ("/app.js", "/logo.png", "/../app.py", "/celular/index.html", "/api/v1/hoy"):
+            for ruta in ("/app.js", "/estilos.css", "/../app.py", "/celular/index.html", "/api/v1/hoy"):
                 with self.assertRaises(urllib.error.HTTPError, msg=ruta):
                     urllib.request.urlopen(base + ruta, timeout=5)
 
@@ -1510,6 +1511,19 @@ class TestCelulares(Base):
         self.assertEqual(st, 200, r)
         self.assertGreaterEqual(len(r["token"]), 43, "token de 256 bits")
         return r["token"], r["dispositivo"]["id"]
+
+    def test_el_celular_recibe_el_icono_del_tipo_y_el_tema_del_pc(self):
+        self.assertTrue(self.api.guardar_producto({"tipo": "Audífonos bluetooth", "refs": [], "precio": 50000, "stock": 2})["ok"])
+        tipo = next(t for t in self.api.listar_tipos() if t["nombre"] == "Audífonos bluetooth")
+        self.assertTrue(self.api.guardar_tipo({**tipo, "icono": "auricular-inalambrico"})["ok"])
+        self.assertTrue(self.api.guardar_preferencia("tema", "arena")["ok"])
+        tok, _ = self.emparejar()
+        st, r = self.pedir("/api/v1/productos?q=audifonos", tok)
+        self.assertEqual(st, 200, r)
+        p = r["productos"][0]
+        self.assertEqual((p["tipo"], p["icono"], p["foto"]), ("Audífonos bluetooth", "auricular-inalambrico", None))
+        self.assertEqual(self.pedir("/api/v1/yo", tok)[1]["tema"], "arena")
+        self.assertEqual(self.pedir("/api/v1/pulso", tok)[1]["tema"], "arena")
 
     def test_emparejar_guarda_solo_el_hash_y_el_codigo_es_de_un_solo_uso(self):
         c = self.api.celular_codigo("Laura", "vendedora")

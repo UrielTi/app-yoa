@@ -1,8 +1,8 @@
 /* Service worker de la app del celular: guarda la app para que abra aunque no haya conexión con el PC.
  * Solo funciona en HTTPS (la dirección de lejos, por Tailscale). Los datos se piden siempre al PC;
  * sin conexión, la app muestra lo último que guardó (localStorage). */
-const CACHE = "scmoviltec-celular-v1";
-const APP = ["/m", "/celular.js", "/celular.css", "/deudas-datos.js", "/icono-180.png", "/icono.png", "/manifest.webmanifest"];
+const CACHE = "scmoviltec-celular-v2";
+const APP = ["/m", "/celular.js", "/celular.css", "/deudas-datos.js", "/iconos.js", "/logo.png", "/icono-180.png", "/icono.png", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(APP)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())));

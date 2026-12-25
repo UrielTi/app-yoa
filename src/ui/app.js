@@ -84,7 +84,7 @@ function resaltar(texto, q) {
 
 const fotoHTML = (p) => p.foto && estado.movil?.ok
   ? `<img class="thumb" src="${estado.movil.base}/fotos/${p.foto}?t=${estado.movil.token}" alt="${esc((p.tipo || p.nombre || "") + (p.refs?.length ? " · " + p.refs.join(", ") : ""))}">`
-  : '<div class="thumb vacia"></div>';
+  : `<div class="thumb vacia" title="Sin foto">${tipoIco(p.icono, p.tipo || p.nombre, "tipo-foto")}</div>`;
 
 const dispHTML = (p) => p.stock <= 0 ? `<span class="disp no">Agotado</span>`
   : p.stock <= p.stock_min ? `<span class="disp poco">Quedan ${p.stock}</span>`

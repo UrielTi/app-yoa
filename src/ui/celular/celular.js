@@ -11,10 +11,33 @@ const horaTxt = (iso) => new Date(iso).toLocaleTimeString("es-CO", { hour: "nume
 const fechaTxt = (iso) => { const [a, m, d] = String(iso).slice(0, 10).split("-").map(Number); return new Date(a, m - 1, d).toLocaleDateString("es-CO", { weekday: "short", day: "numeric", month: "short" }); };
 const nuevoUid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 12)).replace(/[^A-Za-z0-9_-]/g, "");
 
+// pestañas: icono y color de su sección, los mismos del menú del PC (iconos.js viene del PC)
 const PESTANA = {
-  hoy: ["☀️", "Hoy"], vender: ["🛒", "Vender"], registrar: ["📷", "Registrar"], avisos: ["🔔", "Avisos"], mas: ["☰", "Más"],
-  mes: ["📈", "El mes"], facturas: ["🧾", "Facturas"], deudas: ["📅", "Deudas"],
+  hoy: ["house", "Hoy"], vender: ["zap", "Vender"], registrar: ["package-plus", "Registrar"], avisos: ["bell", "Avisos"], mas: ["layout-grid", "Más"],
+  mes: ["chart-column", "El mes"], facturas: ["truck", "Facturas"], deudas: ["wallet", "Deudas"],
 };
+Object.assign(ICONOS, {   // Lucide (ISC), los que el PC no trae
+  "bell": '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
+  "layout-grid": '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
+  "party-popper": '<path d="M5.8 11.3 2 22l10.7-3.79"/><path d="M4 3h.01"/><path d="M22 8h.01"/><path d="M15 2h.01"/><path d="M22 20h.01"/><path d="m22 2-2.24.75a2.9 2.9 0 0 0-1.96 3.12c.1.86-.57 1.63-1.45 1.63h-.38c-.86 0-1.6.6-1.76 1.44L14 10"/><path d="m22 13-.82-.33c-.86-.34-1.82.2-1.98 1.11c-.11.7-.72 1.22-1.43 1.22H17"/><path d="m11 2 .33.82c.34.86-.2 1.82-1.11 1.98C9.52 4.9 9 5.52 9 6.23V7"/><path d="M11 13c1.93 1.93 2.83 4.17 2 5-.83.83-3.07-.07-5-2-1.93-1.93-2.83-4.17-2-5 .83-.83 3.07.07 5 2Z"/>',
+});
+
+// tema: el que eligió el PC (botón Tema); si todavía no se sabe, el del celular (claro u oscuro)
+const TEMAS_CEL = { claro: "light", oscuro: "dark", medianoche: "dark", grafito: "dark", arena: "light", menta: "light", light: "light", dark: "dark" };
+function temaCelular(id, suave = false) {
+  const viejo = { dark: "oscuro", light: "claro" }[id];
+  let t = viejo || id;
+  if (!TEMAS_CEL[t]) t = matchMedia("(prefers-color-scheme: dark)").matches ? "oscuro" : "claro";
+  const raiz = document.documentElement;
+  if (raiz.dataset.paleta === t) return;
+  if (suave) { raiz.classList.add("cambiando-tema"); setTimeout(() => raiz.classList.remove("cambiando-tema"), 450); }
+  raiz.dataset.theme = TEMAS_CEL[t];
+  raiz.dataset.paleta = t;
+  if (id) localStorage.setItem("sc.tema", t);
+  const color = getComputedStyle(raiz).getPropertyValue("--superficie").trim();
+  if (color) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", color);
+}
+temaCelular(localStorage.getItem("sc.tema") || "");
 const S = {
   token: localStorage.getItem("sc.token") || "",
   yo: JSON.parse(localStorage.getItem("sc.yo") || "null"),
@@ -137,6 +160,7 @@ async function arrancar() {
   try { r = await leer("/api/v1/yo"); } catch (e) { if (e.manejado) return; r = null; }
   if (!r && !S.yo) { desemparejar("No se pudo hablar con el PC. Vuelve a intentarlo en el Wi-Fi de la tienda."); return; }
   if (r) { S.yo = r.d; localStorage.setItem("sc.yo", JSON.stringify(r.d)); }
+  if (S.yo?.tema) temaCelular(S.yo.tema);
   $("#app").hidden = false;
   $("#cab-negocio").textContent = S.yo.negocio || "SC Móvil Tec";
   $("#cab-quien").textContent = `${S.yo.nombre} · ${S.yo.rol_txt}`;
@@ -154,7 +178,7 @@ function pestanasDeAbajo() {
 
 function pintarPestanas() {
   $("#pestanas").innerHTML = pestanasDeAbajo().map((k) =>
-    `<button data-tab="${k}"><span class="ic">${PESTANA[k][0]}</span>${PESTANA[k][1]}${k === "avisos" ? '<span class="badge" id="badge-avisos" hidden></span>' : ""}</button>`).join("");
+    `<button data-tab="${k}" data-sec="${k}"><span class="ic">${ico(PESTANA[k][0])}</span>${PESTANA[k][1]}${k === "avisos" ? '<span class="badge" id="badge-avisos" hidden></span>' : ""}</button>`).join("");
 }
 
 function irA(tab) {
@@ -164,12 +188,15 @@ function irA(tab) {
   $$("#pestanas button").forEach((b) => b.classList.toggle("activo", b.dataset.tab === grupo));
   $("#carro-barra").hidden = tab !== "vender" || !S.carro.length;
   scrollTo(0, 0);
+  const v = $("#vista");   // la página entra suave, como en el PC
+  v.classList.remove("entra"); void v.offsetWidth; v.classList.add("entra");
+  clearTimeout(irA.t); irA.t = setTimeout(() => v.classList.remove("entra"), 1400);
   ({ hoy: vistaHoy, vender: vistaVender, registrar: vistaRegistrar, avisos: vistaAvisos, mas: vistaMas, mes: vistaMes, facturas: vistaFacturas, deudas: vistaDeudas }[tab])();
 }
 
 function aviso(t, mal = false) {
   const m = $("#msg");
-  m.textContent = t; m.className = "ver" + (mal ? " mal" : "");
+  m.textContent = String(t).replace(/^✓\s*/, ""); m.className = "ver" + (mal ? " mal" : "");
   clearTimeout(aviso.t); aviso.t = setTimeout(() => (m.className = ""), mal ? 5200 : 3000);
 }
 
@@ -195,7 +222,9 @@ async function foto(nombre) {
 function cargarFotos(raiz = $("#vista")) {
   $$("img[data-foto]", raiz).forEach(async (img) => { const u = await foto(img.dataset.foto); if (u) img.src = u; });
 }
-const fotoHTML = (nombre) => (nombre ? `<img class="foto" data-foto="${esc(nombre)}" alt="">` : '<span class="foto-vacia">📦</span>');
+// sin foto: el icono del tipo de producto (el que tiene en el PC, o uno sugerido por el nombre)
+const iconoTipo = (icono, tipo) => ico(icono || iconoSugerido(tipo || "") || "package");
+const fotoHTML = (nombre, icono, tipo) => (nombre ? `<img class="foto" data-foto="${esc(nombre)}" alt="">` : `<span class="foto-vacia" title="Sin foto">${iconoTipo(icono, tipo)}</span>`);
 
 // ------------------------------------------------------------------ HOY
 async function vistaHoy() {
@@ -205,7 +234,7 @@ async function vistaHoy() {
   if (!r) return sinDatos();
   const h = r.d, dueno = S.yo.rol === "dueno";
   $("#vista").innerHTML = `
-    <div class="tarjeta"><span class="meta">Vendido hoy · ${esc(fechaTxt(h.fecha))}</span>
+    <div class="tarjeta principal"><span class="meta">Vendido hoy · ${esc(fechaTxt(h.fecha))}</span>
       <div class="grande-num">${dinero(h.vendido)}</div><span class="meta">${h.ventas} venta${h.ventas === 1 ? "" : "s"}</span>
       <div class="chips">${h.por_metodo.map((m) => `<span class="chip">${esc(m.metodo)} <b>${dinero(m.total)}</b></span>`).join("") || '<span class="meta">Todavía no hay ventas hoy.</span>'}</div></div>
     <div class="kpis">
@@ -225,7 +254,7 @@ function ventaHTML(v) {
   const falta = !v.anulada && !v.comprobante && !["Efectivo", "Apartado"].includes(v.metodo);
   return `<li style="${v.anulada ? "opacity:.5" : ""}"><div class="n"><b>${dinero(v.total)} · ${esc(v.metodo)}${v.anulada ? " · anulada" : ""}</b>
     <span class="venta-it">${esc(v.items.join(", "))}</span><span><span class="quien">${esc(v.quien || "PC")}</span> · ${horaTxt(v.fecha)}</span></div>
-    ${falta ? `<button class="sec necesita-red" data-comp="${esc(v.clave)}">📷 Comprobante</button>` : v.comprobante ? '<span class="ok-t">✓</span>' : ""}</li>`;
+    ${falta ? `<button class="sec necesita-red" data-comp="${esc(v.clave)}">${ico("camera")} Comprobante</button>` : v.comprobante ? `<span class="ok-t" title="Con comprobante">${ico("check")}</span>` : ""}</li>`;
 }
 
 // ------------------------------------------------------------------ VENDER
@@ -244,7 +273,7 @@ async function buscarVender() {
   S.productos = r?.d.productos || [];
   $("#v-lista").innerHTML = S.productos.map((p, i) => {
     const agotado = p.stock != null && p.stock < 1;
-    return `<li class="tocable" data-i="${i}" style="${agotado ? "opacity:.55" : ""}">${p.origen === "principal" ? fotoHTML(p.foto) : '<span class="foto-vacia">✨</span>'}
+    return `<li class="tocable" data-i="${i}" style="${agotado ? "opacity:.55" : ""}">${p.origen === "principal" ? fotoHTML(p.foto, p.icono, p.tipo || p.nombre) : `<span class="foto-vacia nuevo" title="Producto nuevo">${ico(iconoSugerido(p.nombre) || "brillos")}</span>`}
       <div class="n"><b>${esc(p.nombre)}</b><span>${p.stock == null ? (p.nuevo ? "Producto nuevo" : "Sin control de stock") : agotado ? "Agotado" : `Quedan ${p.stock}`}${p.ubicacion ? " · " + esc(p.ubicacion) : ""}</span></div>
       <div class="der"><b>${dinero(p.precio)}</b></div></li>`;
   }).join("") || `<li class="vacio">${r ? "No hay productos con eso." : "Sin conexión y sin productos guardados."}</li>`;
@@ -327,8 +356,8 @@ async function vender(boton) {
   const metodo = S.metodo;
   S.carro = []; S.metodo = ""; pintarCarro();
   if (metodo !== "Efectivo") {
-    abrirHoja(`<h2>✓ Vendido ${dinero(r.total)}</h2><p>Pagó con <b>${esc(metodo)}</b>. ¿Le tomas foto al comprobante?</p>
-      <div class="fila2"><button id="vc-foto">📷 Tomar foto</button><button class="sec" id="vc-no">Ahora no</button></div>`);
+    abrirHoja(`<h2><span class="ok-t">${ico("check")}</span> Vendido ${dinero(r.total)}</h2><p>Pagó con <b>${esc(metodo)}</b>. ¿Le tomas foto al comprobante?</p>
+      <div class="fila2"><button id="vc-foto">${ico("camera")} Tomar foto</button><button class="sec" id="vc-no">Ahora no</button></div>`);
     $("#vc-foto").onclick = () => tomarFoto({ titulo: `Comprobante · ${dinero(r.total)} · ${metodo}`, ruta: `/api/v1/comprobante?o=rapido&id=${r.id}`, grande: true });
     $("#vc-no").onclick = cerrarHoja;
   } else { cerrarHoja(); aviso(`✓ Vendido ${dinero(r.total)}`); }
@@ -342,7 +371,7 @@ async function vistaRegistrar(modo = S.modoReg || "nuevo") {
   $("#vista").innerHTML = `<div class="seg"><button data-modo="nuevo" class="${modo === "nuevo" ? "activo" : ""}">Producto nuevo</button>
     <button data-modo="foto" class="${modo === "foto" ? "activo" : ""}">Ponerle foto a uno</button></div>
     ${modo === "nuevo" ? `
-      <div class="tarjeta" style="text-align:center"><img id="r-prev" class="prev" hidden alt=""><button class="sec grande" id="r-foto">📷 Tomar foto del producto</button></div>
+      <div class="tarjeta" style="text-align:center"><img id="r-prev" class="prev" hidden alt=""><button class="sec grande" id="r-foto">${ico("camera")} Tomar foto del producto</button></div>
       <label for="r-tipo">Qué es *</label><input id="r-tipo" placeholder="Vidrio antiespía, Estuche silicón…" autocomplete="off">
       <label for="r-refs">Para qué celulares (opcional)</label><input id="r-refs" placeholder="A15, A16, Redmi 13" autocomplete="off">
       <div class="fila2"><div><label for="r-precio">Precio de venta</label><input id="r-precio" inputmode="numeric" placeholder="$0"></div>
@@ -353,7 +382,7 @@ async function vistaRegistrar(modo = S.modoReg || "nuevo") {
     : `<div class="buscar"><input type="search" id="r-q" placeholder="Buscar el producto…" autocomplete="off"></div><ul class="lista" id="r-lista"></ul>`}`;
   $$("[data-modo]").forEach((b) => (b.onclick = () => vistaRegistrar(b.dataset.modo)));
   if (modo === "nuevo") {
-    $("#r-foto").onclick = () => elegirFoto(1280).then((blob) => { if (!blob) return; S.fotoNueva = blob; $("#r-prev").src = URL.createObjectURL(blob); $("#r-prev").hidden = false; $("#r-foto").textContent = "📷 Repetir foto"; });
+    $("#r-foto").onclick = () => elegirFoto(1280).then((blob) => { if (!blob) return; S.fotoNueva = blob; $("#r-prev").src = URL.createObjectURL(blob); $("#r-prev").hidden = false; $("#r-foto").innerHTML = ico("camera") + " Repetir foto"; });
     $("#r-ok").onclick = registrarProducto;
   } else {
     $("#r-q").addEventListener("input", () => { clearTimeout(vistaRegistrar.t); vistaRegistrar.t = setTimeout(buscarParaFoto, 220); });
@@ -387,8 +416,8 @@ async function buscarParaFoto() {
   if (!$("#r-lista")) return;
   const ps = (r?.d.productos || []).filter((p) => p.origen === "principal");
   S.paraFoto = ps;
-  $("#r-lista").innerHTML = ps.map((p, i) => `<li>${fotoHTML(p.foto)}<div class="n"><b>${esc(p.nombre)}</b><span>${p.foto ? "Ya tiene foto" : "Sin foto"}</span></div>
-    <button class="${p.foto ? "sec" : ""} necesita-red" data-pf="${i}">📷 ${p.foto ? "Cambiar" : "Foto"}</button></li>`).join("") || '<li class="vacio">No hay productos con eso.</li>';
+  $("#r-lista").innerHTML = ps.map((p, i) => `<li>${fotoHTML(p.foto, p.icono, p.tipo || p.nombre)}<div class="n"><b>${esc(p.nombre)}</b><span>${p.foto ? "Ya tiene foto" : "Sin foto"}</span></div>
+    <button class="${p.foto ? "sec" : ""} necesita-red" data-pf="${i}">${ico("camera")} ${p.foto ? "Cambiar" : "Foto"}</button></li>`).join("") || '<li class="vacio">No hay productos con eso.</li>';
   cargarFotos($("#r-lista"));
   pintarRed();
 }
@@ -441,10 +470,10 @@ async function vistaFacturas() {
     ${f.grupos.map((g) => `<div class="tarjeta"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>${esc(g.proveedor)}</b>${cuando(g.dias)}</div>
       <span class="meta">Pagar hasta el ${esc(fechaTxt(g.fecha_pago))} · ${dinero(g.total)}</span>
       <ul class="lista">${g.facturas.map((x) => `<li><div class="n"><b>${esc(x.descripcion)}</b><span>${esc(fechaTxt(x.fecha))}${x.numero ? " · #" + esc(x.numero) : ""} · debe ${dinero(x.debe)}</span></div>
-        <div style="display:flex;gap:6px">${x.foto ? `<button class="sec" data-verfoto="${esc(x.foto)}">🖼</button>` : `<button class="sec necesita-red" data-ffoto="${x.id}">📷</button>`}
-        <button class="necesita-red" data-fpagar="${x.id}">Pagar</button></div></li>`).join("")}</ul></div>`).join("") || '<p class="vacio">No se le debe nada a ningún proveedor. 🎉</p>'}
+        <div style="display:flex;gap:6px">${x.foto ? `<button class="sec" data-verfoto="${esc(x.foto)}" aria-label="Ver foto">${ico("image")}</button>` : `<button class="sec necesita-red" data-ffoto="${x.id}" aria-label="Tomar foto">${ico("camera")}</button>`}
+        <button class="necesita-red" data-fpagar="${x.id}">Pagar</button></div></li>`).join("")}</ul></div>`).join("") || '<p class="vacio">No se le debe nada a ningún proveedor.</p>'}
     ${f.recientes.length ? `<h3>Facturas de ${esc(f.etiqueta)}</h3><ul class="lista">${f.recientes.map((x) => `<li><div class="n"><b>${esc(x.proveedor)} · ${dinero(x.total)}</b><span>${esc(x.descripcion)} · ${esc(fechaTxt(x.fecha))}</span></div>
-      ${x.foto ? `<button class="sec" data-verfoto="${esc(x.foto)}">🖼</button>` : `<button class="sec necesita-red" data-ffoto="${x.id}">📷</button>`}</li>`).join("")}</ul>` : ""}
+      ${x.foto ? `<button class="sec" data-verfoto="${esc(x.foto)}" aria-label="Ver foto">${ico("image")}</button>` : `<button class="sec necesita-red" data-ffoto="${x.id}" aria-label="Tomar foto">${ico("camera")}</button>`}</li>`).join("")}</ul>` : ""}
     ${pie(r)}`;
   pintarRed();
 }
@@ -506,7 +535,7 @@ function hojaPago(titulo, sub, monto, conFoto, guardar) {
   abrirHoja(`<h2>${esc(titulo)}</h2><p class="meta">${esc(sub)}</p>
     <label for="p-monto">Cuánto pagas</label><input id="p-monto" inputmode="numeric" value="${Math.round(monto)}">
     <label>Con qué</label><div class="metodos">${metodos.map((m) => `<button data-pm="${esc(m)}" class="${m === metodo ? "activo" : ""}">${esc(m)}</button>`).join("")}</div>
-    ${conFoto ? '<img id="p-prev" class="prev" hidden alt=""><button class="sec grande" id="p-foto" style="margin-top:12px">📷 Foto del comprobante (opcional)</button>' : ""}
+    ${conFoto ? '<img id="p-prev" class="prev" hidden alt=""><button class="sec grande" id="p-foto" style="margin-top:12px">${ico("camera")} Foto del comprobante (opcional)</button>' : ""}
     <button class="grande necesita-red" id="p-ok" style="margin-top:14px">Registrar pago</button>`);
   $("#hoja").onclick = async (ev) => {
     const b = ev.target.closest("button"); if (!b) return;
@@ -514,7 +543,7 @@ function hojaPago(titulo, sub, monto, conFoto, guardar) {
     if (b.id === "p-foto") {
       const blob = await elegirFoto(1600); if (!blob) return;
       fotoB64 = await new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(blob); });
-      $("#p-prev").src = URL.createObjectURL(blob); $("#p-prev").hidden = false; b.textContent = "📷 Repetir foto";
+      $("#p-prev").src = URL.createObjectURL(blob); $("#p-prev").hidden = false; b.innerHTML = ico("camera") + " Repetir foto";
     }
     if (b.id === "p-ok") {
       const v = Number(String($("#p-monto").value).replace(/\D/g, ""));
@@ -542,9 +571,9 @@ async function vistaAvisos() {
   }
   if (a.bajo_stock.length) items.push(`<h3>Se está acabando</h3><ul class="lista">${a.bajo_stock.map((p) => `<li><div class="n"><b>${esc(p.nombre)}</b><span>Mínimo ${p.stock_min}</span></div><div class="der"><b class="${p.stock < 1 ? "mal-t" : "av-t"}">${p.stock < 1 ? "Agotado" : `Quedan ${p.stock}`}</b></div></li>`).join("")}</ul>`);
   if (a.conseguir.length) items.push(`<h3>Productos por conseguir</h3><ul class="lista">${a.conseguir.map((x) => `<li><div class="n"><b>${esc(x.texto)}</b><span>${esc(x.nota || "")}</span></div></li>`).join("")}</ul>`);
-  if (a.nuevos) items.push(`<div class="tarjeta">✨ Hay <b>${a.nuevos}</b> producto${a.nuevos === 1 ? "" : "s"} nuevo${a.nuevos === 1 ? "" : "s"} vendido${a.nuevos === 1 ? "" : "s"} o registrado${a.nuevos === 1 ? "" : "s"} que falta pasar al inventario en el PC.</div>`);
-  if (a.por_descontar) items.push(`<div class="tarjeta">📦 Falta descontar del stock <b>${a.por_descontar}</b> unidad${a.por_descontar === 1 ? "" : "es"} vendida${a.por_descontar === 1 ? "" : "s"} (se hace en el PC).</div>`);
-  $("#vista").innerHTML = (items.join("") || '<p class="vacio">Todo en orden: no hay avisos. ✓</p>') + pie(r);
+  if (a.nuevos) items.push(`<div class="tarjeta alerta aviso-fila"><span class="ic">${ico("brillos")}</span><div>Hay <b>${a.nuevos}</b> producto${a.nuevos === 1 ? "" : "s"} nuevo${a.nuevos === 1 ? "" : "s"} vendido${a.nuevos === 1 ? "" : "s"} o registrado${a.nuevos === 1 ? "" : "s"} que falta pasar al inventario en el PC.</div></div>`);
+  if (a.por_descontar) items.push(`<div class="tarjeta info aviso-fila"><span class="ic">${ico("package")}</span><div>Falta descontar del stock <b>${a.por_descontar}</b> unidad${a.por_descontar === 1 ? "" : "es"} vendida${a.por_descontar === 1 ? "" : "s"} (se hace en el PC).</div></div>`);
+  $("#vista").innerHTML = (items.join("") || `<p class="vacio"><span class="ok-t">${ico("check")}</span> Todo en orden: no hay avisos.</p>`) + pie(r);
   const n = (a.proveedores?.length || 0) + a.bajo_stock.filter((p) => p.stock < 1).length;
   const badge = $("#badge-avisos"); if (badge) { badge.textContent = n; badge.hidden = !n; }
 }
@@ -553,9 +582,9 @@ async function vistaAvisos() {
 function vistaMas() {
   const p = S.yo.pestanas;
   $("#vista").innerHTML = `<h2>Más</h2><ul class="lista">
-    ${["mes", "facturas", "deudas"].filter((k) => p.includes(k)).map((k) => `<li class="tocable" data-ir="${k}"><span class="foto-vacia">${PESTANA[k][0]}</span><div class="n"><b>${k === "facturas" ? "Facturas y proveedores" : k === "deudas" ? "Deudas y gastos fijos" : "El mes"}</b>
+    ${["mes", "facturas", "deudas"].filter((k) => p.includes(k)).map((k) => `<li class="tocable" data-ir="${k}"><span class="foto-vacia" data-sec="${k}">${ico(PESTANA[k][0])}</span><div class="n"><b>${k === "facturas" ? "Facturas y proveedores" : k === "deudas" ? "Deudas y gastos fijos" : "El mes"}</b>
       <span>${{ mes: "Meta, avance, ganancia y ritmo", facturas: "Qué se debe y cuándo vence", deudas: "Arriendo, servicios, préstamos" }[k]}</span></div><span>›</span></li>`).join("")}
-    <li class="tocable" id="mas-cel"><span class="foto-vacia">📱</span><div class="n"><b>Este celular</b><span>Conexión, usar de lejos, instalar</span></div><span>›</span></li></ul>`;
+    <li class="tocable" id="mas-cel"><span class="foto-vacia" data-sec="cel">${ico("smartphone")}</span><div class="n"><b>Este celular</b><span>Conexión, usar de lejos, instalar</span></div><span>›</span></li></ul>`;
   $("#mas-cel").onclick = hojaEsteCelular;
 }
 
@@ -657,6 +686,7 @@ async function pulso() {
     const p = await pedir("/api/v1/pulso", { espera: 6000 });
     if (S.version !== null && p.version !== S.version && S.tab === "hoy") vistaHoy();
     S.version = p.version;
+    if (p.tema) temaCelular(p.tema, true);   // si cambian el tema en el PC, el celular lo sigue
     mostrarPedido(p.pedido);
   } catch { /* sin conexión: ya se avisa arriba */ }
 }
@@ -688,6 +718,13 @@ $("#vista").addEventListener("click", (e) => {
   if (p) agregarAlCarro(S.productos[+p.dataset.i]);
 });
 $("#carro-abrir").onclick = hojaCobrar;
+// onda al tocar un botón, como en el PC
+document.addEventListener("pointerdown", (e) => {
+  const b = e.target.closest("button"); if (!b || b.disabled) return;
+  const r = b.getBoundingClientRect(), d = Math.max(r.width, r.height), o = document.createElement("span");
+  o.className = "onda"; o.style.cssText = `width:${d}px;height:${d}px;left:${e.clientX - r.left - d / 2}px;top:${e.clientY - r.top - d / 2}px`;
+  b.appendChild(o); setTimeout(() => o.remove(), 650);
+});
 $("#hoja-fondo").onclick = cerrarHoja;
 $("#cab-red").onclick = () => { if (S.yo) hojaEsteCelular(); };
 $("#par-ok").onclick = () => emparejar($("#par-codigo").value);
