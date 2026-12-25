@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#257de0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="SC Móvil Tec">
+<title>SC Móvil Tec · Celular</title>
+<link rel="icon" href="/icono.ico">
+<link rel="apple-touch-icon" href="/icono-180.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/celular.css">
+</head>
+<body>
+
+<!-- Emparejar: la primera vez (o si lo desconectaron) -->
+<section id="emparejar" class="pantalla-par" hidden>
+  <img src="/icono-180.png" alt="" class="par-logo">
+  <h1>Conecta este celular</h1>
+  <p class="sub">En el PC de la tienda: botón <b>Celulares</b> → <b>Conectar un celular</b>. Escanea el QR o escribe el código de 6 números.</p>
+  <input id="par-codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" aria-label="Código de 6 números">
+  <button id="par-ok" class="grande">Conectar</button>
+  <p class="sub" id="par-msg"></p>
+</section>
+
+<!-- La app -->
+<div id="app" hidden>
+  <header class="cab">
+    <div class="cab-izq">
+      <img src="/icono-180.png" alt="" class="cab-logo">
+      <div><b id="cab-negocio">SC Móvil Tec</b><span id="cab-quien"></span></div>
+    </div>
+    <button class="chip-red" id="cab-red" aria-label="Estado de la conexión"></button>
+  </header>
+  <div id="sin-red" class="sin-red" hidden></div>
+  <div id="pedido" class="pedido" hidden>
+    <b>📷 ¿Foto del comprobante?</b>
+    <div id="pedido-det"></div>
+    <div class="fila2"><button id="pedido-si">Tomar foto</button><button class="sec" id="pedido-no">Ahora no</button></div>
+  </div>
+
+  <main id="vista"></main>
+
+  <div id="carro-barra" class="carro-barra" hidden>
+    <button id="carro-abrir"><span id="carro-n"></span><b id="carro-total"></b><span>Cobrar ›</span></button>
+  </div>
+  <nav class="pestanas" id="pestanas"></nav>
+</div>
+
+<!-- Hoja inferior (cobrar, pagar, este celular…) -->
+<div id="hoja-fondo" class="hoja-fondo" hidden></div>
+<section id="hoja" class="hoja" hidden aria-modal="true" role="dialog"></section>
+
+<input type="file" id="camara" accept="image/*" capture="environment" hidden>
+<input type="file" id="galeria" accept="image/*" hidden>
+<div id="msg" role="status"></div>
+
+<script src="/deudas-datos.js"></script>
+<script src="/celular.js"></script>
+</body>
+</html>

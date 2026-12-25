@@ -16,7 +16,7 @@ const AYUDA = [
   { id: "anular", t: "Me equivoqué en una venta", k: "anular borrar venta error equivoque equivocada mal devolver devolucion cancelar quitar",
     r: "Una venta mal hecha se anula y se vuelve a hacer bien.", pasos: ["En Vender, en «Ventas de hoy», busca la venta.", "Toca «Anular». Si descontó stock, vuelve al inventario.", "Regístrala de nuevo como era. Queda anotado en Registros."], ir: ["Ir a Vender", () => irPestanaVender("inicio")] },
   { id: "comprobante", t: "Foto del comprobante de una transferencia", k: "comprobante transferencia foto nequi bancolombia falta comprobante pago captura",
-    r: "Las ventas por transferencia piden la foto del pago.", pasos: ["Conecta el celular: botón «Celular» abajo a la izquierda y escanea el QR.", "En la venta, toca «Tomar foto» y tómala desde el celular."], ir: ["Conectar el celular", () => $("#abrir-movil").click()] },
+    r: "Las ventas por transferencia piden la foto del pago.", pasos: ["Conecta el celular: botón «Celulares» abajo a la izquierda → «Conectar un celular».", "En la venta, toca «Tomar foto» y tómala desde el celular."], ir: ["Conectar el celular", () => $("#abrir-movil").click()] },
   { id: "gasto", t: "Anotar un gasto (almuerzo, transporte…)", k: "gasto gaste almuerzo transporte bolsas aseo domicilio salio plata caja",
     r: "Los gastos del día se restan de lo vendido para saber cuánto queda.", pasos: ["Toca «Gastos» (en Vender o en Inicio).", "Elige qué fue, escribe cuánto y guarda."], ir: ["Anotar un gasto", () => abrirGastos()] },
   { id: "mercancia", t: "Llegó mercancía: sumar stock", k: "llego mercancia entrada stock agregar unidades surtir surtido sumar cantidad",

@@ -24,7 +24,7 @@
   <button data-vista="registros" data-ico="clipboard-list">Registros</button>
   <button data-vista="anotaciones" data-ico="notebook-pen" title="Qué le sirve y qué no a cada marca o modelo">Anotaciones</button>
   <div class="nav-pie">
-    <button id="abrir-movil" data-ico="smartphone">Celular</button>
+    <button id="abrir-movil" data-ico="smartphone">Celulares</button>
     <button id="tema" title="Elegir tema de colores" data-ico="palette">Tema</button>
     <button id="acerca" title="Qué es, cómo usarlo y quién lo hizo" data-ico="info">Acerca de</button>
     <div class="version" id="version"></div>
@@ -442,16 +442,35 @@
     </div>
   </form>
 </dialog>
-<dialog id="modal-movil">
-  <h2>Subir fotos desde el celular</h2>
-  <div id="qr-wrap"></div>
-  <ol class="pasos">
-    <li>Conecta el celular al <b>mismo Wi-Fi</b> que esta PC.</li>
-    <li>Abre la cámara del celular y <b>escanea este código</b>.</li>
-    <li>Elige el producto, toma la foto y envíala: aparece aquí al instante.</li>
-  </ol>
-  <p class="meta" id="url-movil"></p>
-  <p class="meta">La primera vez, Windows preguntará si permite el acceso en la red privada: acepta.</p>
+<dialog id="modal-movil" class="celulares">
+  <h2>Celulares</h2>
+  <p class="meta">Cada celular con el nombre de quien lo usa y su rol. El <b>dueño</b> ve todo. La <b>vendedora</b> vende, busca y registra productos, sin ver ganancias, costos, deudas ni facturas.</p>
+  <ul id="cel-lista" class="cel-lista"></ul>
+  <div id="cel-nuevo-zona">
+    <button class="primario" id="cel-nuevo" data-ico="plus">Conectar un celular</button>
+  </div>
+  <form id="cel-form" class="cel-caja" hidden>
+    <div class="campo"><label for="cel-nombre">¿Quién lo va a usar?</label><input id="cel-nombre" placeholder="Ej.: Laura" maxlength="40" autocomplete="off" required></div>
+    <div class="cel-roles">
+      <label><input type="radio" name="cel-rol" value="vendedora" checked> <b>Vendedora</b><span>Vende, busca, registra productos y toma fotos.</span></label>
+      <label><input type="radio" name="cel-rol" value="dueno"> <b>Dueño</b><span>Todo: ganancias, el mes, deudas, facturas y proveedores.</span></label>
+    </div>
+    <div class="acciones"><button type="button" id="cel-form-x">Cancelar</button><button class="primario" type="submit">Mostrar el código</button></div>
+  </form>
+  <div id="cel-codigo" class="cel-caja" hidden>
+    <p><b id="cel-cod-quien"></b>: abre la cámara del celular y escanea este código.</p>
+    <div class="cel-qr" id="cel-qr"></div>
+    <p class="cel-cod-num">o escribe el código <b id="cel-cod"></b></p>
+    <p class="meta" id="cel-cod-url"></p>
+    <label class="cel-lejos" id="cel-lejos-zona" hidden><input type="checkbox" id="cel-lejos"> Este celular tiene Tailscale: usar la dirección de lejos</label>
+    <p class="espera">Esperando el celular… <span id="cel-vence"></span></p>
+    <div class="acciones"><button type="button" id="cel-cod-x">Cancelar</button></div>
+  </div>
+  <h3 class="cel-sub">De lejos (Tailscale)</h3>
+  <div id="cel-remoto" class="cel-caja"></div>
+  <h3 class="cel-sub">Nombre de la tienda</h3>
+  <div class="cel-negocio"><input id="cel-negocio" maxlength="60"><button id="cel-negocio-ok">Guardar</button></div>
+  <p class="meta">El QR de antes sigue sirviendo en esta versión, con un aviso para emparejar el celular. En la próxima versión deja de servir.</p>
   <div class="acciones"><button class="primario" id="cerrar-movil">Listo</button></div>
 </dialog>
 <dialog id="modal-dia-nuevo" class="dia-nuevo">
@@ -468,7 +487,7 @@
     <li><b>Si la app ya está abierta en el celular</b>, le aparece un aviso arriba con el botón <b>Tomar foto</b>: abre la cámara directo, sin escanear nada.</li>
     <li><b>Si no está abierta</b>, escanea el QR con la cámara (iPhone o Android) y se abre directo esta venta.</li>
   </ul>
-  <div id="foto-qr" hidden><div class="qr"></div><p class="meta url"></p><p class="meta">El celular debe estar en el mismo Wi-Fi que esta PC.</p></div>
+  <div id="foto-qr" hidden><div class="qr"></div><p class="meta url"></p><p class="meta">El celular debe estar conectado (botón Celulares) y en el mismo Wi-Fi que este PC.</p></div>
   <p class="espera">Esperando la foto… esta ventana se cierra sola cuando llegue.</p>
   <div class="acciones"><button id="foto-ver-qr" data-ico="smartphone">Mostrar QR</button><button class="primario" id="foto-cerrar">Ahora no</button></div>
 </dialog>
@@ -477,7 +496,7 @@
   <p class="meta" id="qrp-sub"></p>
   <div class="qr" id="qrp-qr"></div>
   <ol class="pasos">
-    <li>El celular debe estar en el <b>mismo Wi-Fi</b> que esta PC.</li>
+    <li>El celular debe estar <b>conectado</b> (botón Celulares) y en el <b>mismo Wi-Fi</b> que este PC.</li>
     <li><b>Escanea el código</b> con la cámara: se abre directo este producto.</li>
     <li>Toca <b>Tomar foto</b> y luego <b>Enviar a la PC</b>.</li>
   </ol>
@@ -596,5 +615,6 @@
 <script src="deudas.js"></script>
 <script src="personalidad.js"></script>
 <script src="ayuda.js"></script>
+<script src="celulares.js"></script>
 </body>
 </html>

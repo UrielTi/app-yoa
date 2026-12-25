@@ -613,7 +613,7 @@ async function pintarRegistros() {
         <span class="reg-hora">${hora(v.fecha)}</span>
         <span class="reg-cuerpo">
           <span>${v.items.map((i) => `${i.cantidad}× ${resaltar(i.nombre, q)}`).join(" · ")}${v.nota ? ` <span class="meta">· ${esc(v.nota)}</span>` : ""}</span>
-          <span class="meta">${origenTxt(v)} #${v.id} · ${esc(v.metodo_pago)}${v.descuento ? ` · descuento ${dinero(v.descuento)}` : ""}${v.anulada ? " · <b class='error-txt'>anulada</b>" : ""} ${compBtn(v)}</span>
+          <span class="meta">${origenTxt(v)} #${v.id} · ${esc(v.metodo_pago)}${v.quien ? ` · <b class="quien-cel">${esc(v.quien)}</b>` : ""}${v.descuento ? ` · descuento ${dinero(v.descuento)}` : ""}${v.anulada ? " · <b class='error-txt'>anulada</b>" : ""} ${compBtn(v)}</span>
         </span>
         <strong>${dinero(v.total)}</strong>
       </li>`).join("")}</ul>`);
@@ -653,7 +653,7 @@ async function pintarRegistros() {
       <li><span class="reg-hora">${hora(b.fecha)}</span><span class="reg-cuerpo"><span>${esc(b.cliente || "Apartado")}</span><span class="meta">${esc(b.metodo)}</span></span><strong>${dinero(b.monto)}</strong></li>`).join("")}</ul></div>` : "";
     const cambios = bloque("cambios", "Cambios", "pencil", d.cambios.length, `<ul class="reg-lista">${d.cambios.map((c) => `
       <li><span class="reg-hora">${hora(c.fecha)}</span><span class="reg-cuerpo"><span>${esc(c.texto)}</span>
-        <span class="meta">${{ cambio: "Edición", anulada: "Venta anulada", eliminado: "Eliminado", gasto: "Gasto borrado", deuda: "Deudas" }[c.tipo] || esc(c.tipo)}${c.origen === "rapido" ? ` · ${ico("zap")} Vender` : c.origen === "ventas" ? " · Ventas" : ""}</span></span></li>`).join("")}</ul>`);
+        <span class="meta">${c.quien && c.quien !== "PC" ? `<b class="quien-cel">${esc(c.quien)}</b> · ` : ""}${{ cambio: "Edición", anulada: "Venta anulada", eliminado: "Eliminado", gasto: "Gasto borrado", deuda: "Deudas", celular: "Celulares", venta: "Venta", producto: "Producto", foto: "Foto", factura: "Facturas" }[c.tipo] || esc(c.tipo)}${c.origen === "rapido" ? ` · ${ico("zap")} Vender` : c.origen === "ventas" ? " · Ventas" : ""}</span></span></li>`).join("")}</ul>`);
     return `
     <div class="panel dia-reg">
       <div class="dia-cab">
@@ -1025,14 +1025,7 @@ function enlazarExtras() {
   }, true);
   $("#modal-imagen").addEventListener("click", () => $("#modal-imagen").close());
 
-  $("#abrir-movil").onclick = async () => {
-    const m = estado.movil || (estado.movil = await api.info_movil());
-    if (!m.ok) return aviso(m.error, true);
-    $("#qr-wrap").innerHTML = m.qr;
-    $("#url-movil").textContent = m.url;
-    $("#modal-movil").showModal();
-  };
-  $("#cerrar-movil").onclick = () => $("#modal-movil").close();
+  // «Celulares»: emparejar, ver y desconectar (celulares.js)
   $("#comp-cerrar").onclick = () => $("#modal-comprobante").close();
   $("#foto-ver-qr").onclick = async () => {
     const p = estado.pedido;
@@ -1096,6 +1089,7 @@ window.addEventListener("pywebviewready", async () => {
   enlazarDeudas();    // deudas y gastos fijos (deudas.js)
   enlazarPersonalidad();   // temas, menú plegable, animaciones y Acerca de (personalidad.js)
   enlazarAyuda();          // botón flotante de ayuda (ayuda.js)
+  enlazarCelulares();      // emparejar celulares con nombre y rol (celulares.js)
   api.version().then((v) => ($("#version").textContent = "v" + v));
   estado.movil = await api.info_movil();
   await cargarListas();

@@ -1153,3 +1153,24 @@ dialog[open]::backdrop { animation: fondo-entra .3s ease; backdrop-filter: blur(
 /* Vender seleccionado: el rayo oscuro sobre el amarillo (en blanco casi no se veía) */
 .nav button.nav-rapido.activo .nav-ico { color: #3a2200; }
 .nav button.nav-rapido.activo .nav-ico svg.ico { color: #3a2200; stroke-width: 2.4; }
+
+/* ================================================================ CELULARES (panel del PC) */
+dialog.celulares { width: 520px; max-height: 92vh; }
+.cel-lista { list-style: none; padding: 0; margin: 12px 0; }
+.cel-lista li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--borde); border-radius: var(--radio); margin-bottom: 8px; }
+.cel-lista li.apagado { opacity: .55; }
+.cel-lista .n { flex: 1; min-width: 0; text-align: left; } .cel-lista .n .meta { display: block; }
+.cel-lista .cel-ic { color: var(--acento); display: grid; place-items: center; }
+.cel-lista .chip.rol-dueno { background: color-mix(in srgb, var(--apartado) 18%, transparent); color: var(--apartado); }
+.cel-caja { border: 1px solid var(--borde); border-radius: var(--radio); padding: 12px 14px; margin: 10px 0; }
+.cel-roles { display: grid; gap: 8px; margin: 10px 0; }
+.cel-roles label { display: block; border: 1px solid var(--borde); border-radius: var(--radio); padding: 10px 12px; cursor: pointer; }
+.cel-roles label:has(input:checked) { border-color: var(--acento); background: color-mix(in srgb, var(--acento) 8%, transparent); }
+.cel-roles span { display: block; font-size: 13px; color: var(--texto-2); margin-left: 22px; }
+.cel-qr { display: flex; justify-content: center; } .cel-qr svg { width: 230px; height: 230px; background: #fff; padding: 8px; border-radius: 10px; }
+.cel-cod-num { text-align: center; } .cel-cod-num b { font-size: 26px; letter-spacing: 3px; font-variant-numeric: tabular-nums; }
+.cel-lejos { display: block; margin: 8px 0; font-size: 13px; }
+.cel-sub { font-size: 14px; margin: 16px 0 4px; }
+.cel-negocio { display: flex; gap: 8px; } .cel-negocio input { flex: 1; }
+.quien-cel { color: var(--apartado); } .chip.quien-cel { background: color-mix(in srgb, var(--apartado) 14%, transparent); display: inline-flex; gap: 4px; align-items: center; } .chip.quien-cel svg.ico { width: 12px; height: 12px; }
+dialog.celulares .meta { word-break: normal; overflow-wrap: anywhere; }

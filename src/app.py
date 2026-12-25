@@ -16,6 +16,10 @@ import unicodedata
 import urllib.request
 import uuid
 import datetime as dt
+import functools
+import hashlib
+import inspect
+from contextlib import contextmanager
 from pathlib import Path
 
 import segno
@@ -23,9 +27,10 @@ import webview
 
 import corrector
 import servidor
+import tailscale
 
 APP_NAME = "SCMoviltec · Ventas e inventario"
-VERSION = "1.7.3"
+VERSION = "1.8.0"
 # "usuario/repositorio" público en GitHub donde se publican los Releases con el .exe.
 # Vacío = el actualizador queda apagado.
 GITHUB_REPO = "UrielTi/app-yoa"
@@ -342,6 +347,68 @@ CREATE TABLE IF NOT EXISTS avisos_vistos (  -- recordatorios ya mostrados (uno a
 """
 
 
+# Celulares emparejados (dueño o vendedora) y las peticiones ya atendidas (para no registrar dos veces).
+ROLES = {"dueno": "Dueño", "vendedora": "Vendedora"}
+ESQUEMA_CELULARES = """
+CREATE TABLE IF NOT EXISTS dispositivos (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre      TEXT NOT NULL,              -- quién lo usa: «Laura»
+    rol         TEXT NOT NULL,              -- 'dueno' o 'vendedora'
+    token_hash  TEXT NOT NULL UNIQUE,       -- SHA-256 del token del celular (el token no se guarda)
+    creado      TEXT NOT NULL,
+    ultimo_uso  TEXT,
+    ultima_ip   TEXT DEFAULT '',
+    donde       TEXT DEFAULT '',            -- 'local' (Wi-Fi de la tienda) o 'lejos' (Tailscale)
+    activo      INTEGER NOT NULL DEFAULT 1, -- 0 = desconectado desde el PC (no se borra)
+    desconectado_en TEXT
+);
+CREATE TABLE IF NOT EXISTS peticiones (     -- cada escritura del celular lleva un uid: si llega dos veces, misma respuesta
+    uid            TEXT PRIMARY KEY,
+    dispositivo_id INTEGER NOT NULL,
+    fecha          TEXT NOT NULL,
+    ruta           TEXT DEFAULT '',
+    respuesta      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_peticiones_fecha ON peticiones(fecha);
+"""
+# columnas «quién lo hizo» que se agregan a tablas que ya existen
+COLUMNAS_DISPOSITIVO = {"productos": "dispositivo_id INTEGER", "ventas": "dispositivo_id INTEGER",
+                        "deuda_pagos": "dispositivo_id INTEGER", "pagos_factura": "dispositivo_id INTEGER",
+                        "actividad": "dispositivo_id INTEGER"}
+
+# El celular que está haciendo la petición en este hilo (None = el PC).
+_CELULAR = threading.local()
+
+
+def celular_actual() -> dict | None:
+    return getattr(_CELULAR, "d", None)
+
+
+def _did():
+    d = celular_actual()
+    return d["id"] if d else None
+
+
+def quien_txt(d: dict | None = None) -> str:
+    """«Laura (celular)» o «PC»."""
+    d = d if d is not None else celular_actual()
+    return f"{d['nombre']} (celular)" if d else "PC"
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(str(token).encode()).hexdigest()
+
+
+def una_escritura_a_la_vez(fn):
+    """Ventas y pagos del PC y de los celulares, de a una: así dos no venden el mismo último producto."""
+    @functools.wraps(fn)
+    def envoltura(self, *a, **k):
+        with self.escritura:
+            return fn(self, *a, **k)
+    envoltura.__signature__ = inspect.signature(fn)   # pywebview lee los parámetros con getfullargspec
+    return envoltura
+
+
 def validar_deuda(d: dict) -> dict:
     """Revisa lo que llega del formulario. Devuelve los campos limpios o lanza ValueError con el motivo."""
     import calendar
@@ -411,6 +478,35 @@ def validar_pago_deuda(deuda: dict, pagos: list, periodo: str, monto) -> float:
     if monto > falta + 0.005:
         raise ValueError(f"Solo faltan {dinero_txt(falta)} de ese pago")
     return monto
+
+
+def proximo_pago_deuda(d: dict, hoy: dt.date):
+    """El próximo pago pendiente de una deuda: {vence (date o None), periodo, falta}. Igual que proximoPago()
+    de ui/deudas-datos.js (allá se calcula para la pantalla; aquí solo para el contrato de resumen)."""
+    monto = float(d.get("monto") or 0)
+    pagado = lambda per: sum(float(p["monto"] or 0) for p in d.get("pagos") or [] if p["periodo"] == per)
+    if d.get("frecuencia") == "mensual":
+        desde = dt.date.fromisoformat(str(d.get("desde") or d.get("creado") or hoy.isoformat())[:10])
+        anio, mes = desde.year, desde.month - 1
+        def fecha_pago(a, m):
+            a, m = a + m // 12, m % 12
+            ultimo = ((dt.date(a + (m == 11), (m + 1) % 12 + 1, 1)) - dt.timedelta(days=1)).day
+            return dt.date(a, m + 1, min(max(1, int(d.get("dia_pago") or 1)), ultimo))
+        if fecha_pago(anio, mes) < desde - dt.timedelta(days=1):
+            mes += 1
+        for _ in range(36):
+            vence = fecha_pago(anio, mes)
+            periodo = vence.strftime("%Y-%m")
+            falta = monto - pagado(periodo)
+            if falta > 0.005:
+                return {"vence": vence, "periodo": periodo, "falta": falta}
+            mes += 1
+            if vence > hoy + dt.timedelta(days=400):
+                break
+        return None
+    falta = monto - pagado("unica")
+    vence = dt.date.fromisoformat(d["vence"][:10]) if d.get("vence") else None
+    return {"vence": vence, "periodo": "unica", "falta": falta} if falta > 0.005 else None
 
 
 def ahora() -> str:
@@ -606,6 +702,11 @@ def foto_jpeg(dato) -> bytes | None:
     return datos
 
 
+def quedan_txt(n: int) -> str:
+    """«solo queda 1», «solo quedan 3», «ya no queda ninguno»."""
+    return "ya no queda ninguno" if n < 1 else "solo queda 1" if n == 1 else f"solo quedan {n}"
+
+
 def nombre_completo(tipo: str, refs: list) -> str:
     return f"{tipo} · {', '.join(refs)}" if refs else tipo
 
@@ -675,12 +776,25 @@ def _version_tuple(v: str):
 
 
 class Api:
+    escritura = threading.RLock()   # ver una_escritura_a_la_vez
+
     def __init__(self):
+        with conectar() as con:
+            nueva_version = not con.execute("SELECT 1 FROM sqlite_master WHERE name='dispositivos'").fetchone()
+            hay_datos = con.execute("SELECT 1 FROM sqlite_master WHERE name='productos'").fetchone()
+        if nueva_version and hay_datos:
+            self._respaldar("antes-de-celulares")   # primera vez con celulares: copia de todo antes de cambiar la base
         with conectar() as con:
             con.executescript(ESQUEMA)
             con.executescript(ESQUEMA_APARTADOS)
             con.executescript(ESQUEMA_EXTRA)
             con.executescript(ESQUEMA_DEUDAS)
+            con.executescript(ESQUEMA_CELULARES)
+            for tabla, col in COLUMNAS_DISPOSITIVO.items():
+                if col.split()[0] not in [r["name"] for r in con.execute(f"PRAGMA table_info({tabla})")]:
+                    con.execute(f"ALTER TABLE {tabla} ADD COLUMN {col}")
+            if "quien" not in [r["name"] for r in con.execute("PRAGMA table_info(actividad)")]:
+                con.execute("ALTER TABLE actividad ADD COLUMN quien TEXT DEFAULT ''")
             # migración: bases creadas antes de existir las fotos
             cols = [r["name"] for r in con.execute("PRAGMA table_info(productos)")]
             if "foto" not in cols:
@@ -721,6 +835,8 @@ class Api:
                 rc.execute("ALTER TABLE ventas ADD COLUMN comprobante TEXT")
             if "costo" not in rcols:   # precio del proveedor (opcional): se usa al pasarlo al inventario
                 rc.execute("ALTER TABLE productos ADD COLUMN costo REAL")
+            if "dispositivo_id" not in [r["name"] for r in rc.execute("PRAGMA table_info(ventas)")]:
+                rc.execute("ALTER TABLE ventas ADD COLUMN dispositivo_id INTEGER")   # celular que la hizo (vacío = PC)
             if "descontado_id" not in [r["name"] for r in rc.execute("PRAGMA table_info(venta_items)")]:
                 # producto del inventario al que ya se le descontó el stock de esta línea (al vender en Rápido)
                 rc.execute("ALTER TABLE venta_items ADD COLUMN descontado_id INTEGER")
@@ -731,6 +847,10 @@ class Api:
         self._url_update = None
         self.pedido = None        # comprobante que la PC está esperando: el celular abierto lo muestra como aviso
         self.token = self._leer_token()
+        self.puerto_https = None
+        self.remoto = {"instalado": False, "conectado": False, "nombre": "", "ips": [], "https_activo": False, "error": ""}
+        self._codigos = {}        # códigos de emparejar vigentes: {«123456»: {nombre, rol, vence}}
+        self._emparejados = {}    # código → id del celular que lo usó (el panel lo muestra al instante)
 
     def _leer_token(self) -> str:
         try:
@@ -782,22 +902,25 @@ class Api:
         return {"ok": True}
 
     def iniciar_servidor(self):
-        self.puerto = servidor.iniciar(self, FOTOS_DIR, Path(recurso("ui/movil.html")), self.token)
+        self.puerto = servidor.iniciar(self, FOTOS_DIR, Path(recurso("ui")), self.token)
+        if self.puerto:   # Tailscale tarda: se revisa aparte para no demorar la ventana
+            threading.Thread(target=self.revisar_remoto, daemon=True).start()
 
     # ---------- celular / fotos
     def ping(self):
         return self.cambios
 
     def info_movil(self, pid: int | None = None, comprobante: str | None = None):
-        """QR para abrir la página del celular. Con `pid`, el QR abre directo la foto de ese producto;
-        con `comprobante` («rapido-5» o «principal-12»), la foto del comprobante de esa venta."""
+        """QR para abrir la página del celular emparejado. Con `pid`, el QR abre directo la foto de ese producto;
+        con `comprobante` («rapido-5» o «principal-12»), la foto del comprobante de esa venta.
+        El celular tiene que estar emparejado (su llave queda guardada en él: el QR no la lleva)."""
         if not self.puerto:
             return {"ok": False, "error": "No se pudo abrir el servidor (puertos ocupados)"}
-        url = f"http://{servidor.ip_local()}:{self.puerto}/m?t={self.token}"
+        url = f"http://{servidor.ip_local()}:{self.puerto}/m"
         if pid:
-            url += f"&p={int(pid)}"
-        if comprobante and re.fullmatch(r"(rapido|principal)-\d+", str(comprobante)):
-            url += f"&c={comprobante}"
+            url += f"#foto={int(pid)}"
+        elif comprobante and re.fullmatch(r"(rapido|principal)-\d+", str(comprobante)):
+            url += f"#comp={comprobante}"
         qr = segno.make(url, error="m").svg_inline(scale=5, border=2, dark="#000000", light="#ffffff")
         return {"ok": True, "url": url, "qr": qr,
                 "base": f"http://127.0.0.1:{self.puerto}", "token": self.token}
@@ -959,12 +1082,13 @@ class Api:
     @staticmethod
     def _log(tipo: str, texto: str, origen: str = "", con=None):
         """Anota un cambio en la bitácora (se ve en Registros)."""
-        sql = "INSERT INTO actividad (fecha, tipo, texto, origen) VALUES (?,?,?,?)"
+        sql = "INSERT INTO actividad (fecha, tipo, texto, origen, quien, dispositivo_id) VALUES (?,?,?,?,?,?)"
+        valores = (ahora(), tipo, texto[:300], origen, quien_txt(), _did())
         if con is not None:
-            con.execute(sql, (ahora(), tipo, texto[:300], origen))
+            con.execute(sql, valores)
         else:
             with conectar() as c:
-                c.execute(sql, (ahora(), tipo, texto[:300], origen))
+                c.execute(sql, valores)
 
     def guardar_producto(self, p: dict):
         tipo = " ".join((p.get("tipo") or p.get("nombre") or "").split())
@@ -1020,8 +1144,8 @@ class Api:
                         self._log("cambio", f"{a['nombre_completo']}: " + "; ".join(cambios), "inventario", con)
             else:
                 pid = con.execute(
-                    """INSERT INTO productos (tipo_id, nombre, costo, precio, stock_min, codigo, stock, creado, actualizado)
-                       VALUES (?,?,?,?,?,?,0,?,?)""", (*valores, self._nuevo_codigo(con, tipo), ahora(), ahora())).lastrowid
+                    """INSERT INTO productos (tipo_id, nombre, costo, precio, stock_min, codigo, stock, creado, actualizado, dispositivo_id)
+                       VALUES (?,?,?,?,?,?,0,?,?,?)""", (*valores, self._nuevo_codigo(con, tipo), ahora(), ahora(), _did())).lastrowid
                 inicial = int(p.get("stock") or 0)
                 if inicial > 0:
                     self._entrada(con, pid, inicial, valores[2], "Stock inicial")
@@ -1118,6 +1242,7 @@ class Api:
                     (cantidad, ahora(), pid))
         return eid
 
+    @una_escritura_a_la_vez
     def entrada_stock(self, pid: int, cantidad: int, costo=None, nota: str = "", fecha: str = ""):
         """Entra (o sale, si es negativa) mercancía. Con `fecha` queda registrada ese día pasado."""
         try:
@@ -1156,6 +1281,7 @@ class Api:
                    ORDER BY e.id DESC LIMIT ?""", (int(limite),)))
 
     # ---------- ventas
+    @una_escritura_a_la_vez
     def registrar_venta(self, items: list, nota: str = "", metodo: str = "", descuento: float = 0, fecha: str = ""):
         """Una venta puede tener varios productos (un "pack"): 1 vidrio + 1 estuche + 1 cargador.
         Con `fecha` queda en ese día (ventas de un día pasado registradas desde Rápido)."""
@@ -1179,7 +1305,7 @@ class Api:
                     return {"ok": False, "error": "Hay un producto inválido en la venta"}
                 nom = self._productos_con_refs(con, "p.id = ?", (prod["id"],))[0]["nombre_completo"]
                 if prod["stock"] < cant:
-                    return {"ok": False, "error": f"Stock insuficiente de «{nom}» (quedan {prod['stock']})"}
+                    return {"ok": False, "error": f"Stock insuficiente de «{nom}» ({quedan_txt(prod['stock'])})"}
                 precio = float(it.get("precio", prod["precio"]))
                 lineas.append((prod, cant, precio, nom))
                 total += precio * cant
@@ -1191,8 +1317,8 @@ class Api:
             if descuento < 0 or descuento >= total:
                 return {"ok": False, "error": "El descuento debe ser menor que el total de la venta"}
             total -= descuento  # el total guardado ya es lo que pagó el cliente (la ganancia baja igual)
-            cur = con.execute("INSERT INTO ventas (fecha, total, costo, nota, metodo_pago, descuento) VALUES (?,?,?,?,?,?)",
-                              (cuando, round(total, 2), round(costo_total, 2), nota or "", metodo, descuento))
+            cur = con.execute("INSERT INTO ventas (fecha, total, costo, nota, metodo_pago, descuento, dispositivo_id) VALUES (?,?,?,?,?,?,?)",
+                              (cuando, round(total, 2), round(costo_total, 2), nota or "", metodo, descuento, _did()))
             vid = cur.lastrowid
             for prod, cant, precio, nom in lineas:
                 con.execute("""INSERT INTO venta_items (venta_id, producto_id, nombre, cantidad,
@@ -1271,15 +1397,17 @@ class Api:
 
     def ventas_para_movil(self, limite: int = 40):
         """Ventas recientes de la PC y de Rápido (las rápidas ya pasadas salen una sola vez, como de la PC)."""
+        nombres = self._nombres_celulares()
+        quien = lambda v: f"{nombres.get(v.get('dispositivo_id'), 'Celular')} (celular)" if v.get("dispositivo_id") else "PC"
         lista = [{"origen": "principal", "clave": f"principal-{v['id']}", "id": v["id"], "fecha": v["fecha"], "total": v["total"],
                   "metodo": v.get("metodo_pago") or "Efectivo", "nota": v["nota"], "anulada": v["anulada"],
-                  "comprobante": v.get("comprobante"), "items": [f'{i["cantidad"]}× {i["nombre"]}' for i in v["items"]]}
+                  "comprobante": v.get("comprobante"), "items": [f'{i["cantidad"]}× {i["nombre"]}' for i in v["items"]], "quien": quien(v)}
                  for v in self.listar_ventas("", limite)]
         with conectar_rapido() as rc:
             rapidas = self._r_ventas(rc, "principal_id IS NULL", (), limite)
         lista += [{"origen": "rapido", "clave": f"rapido-{v['id']}", "id": v["id"], "fecha": v["fecha"], "total": v["total"],
                    "metodo": v["metodo_pago"], "nota": v["nota"], "anulada": v["anulada"], "comprobante": v["comprobante"],
-                   "items": [f'{i["cantidad"]}× {i["nombre"]}' for i in v["items"]]} for v in rapidas]
+                   "items": [f'{i["cantidad"]}× {i["nombre"]}' for i in v["items"]], "quien": quien(v)} for v in rapidas]
         lista.sort(key=lambda v: v["fecha"], reverse=True)
         return {"version": self.cambios_ventas, "ventas": lista[:limite], "pedido": self.pedido}
 
@@ -1291,6 +1419,7 @@ class Api:
                 "SELECT DISTINCT metodo_pago FROM ventas WHERE metodo_pago IS NOT NULL AND metodo_pago != ''")]
         return {"fijos": fijos, "otros": sorted({o for o in otros if o not in fijos}, key=str.lower)}
 
+    @una_escritura_a_la_vez
     def anular_venta(self, vid: int):
         self.cambios_ventas += 1
         with conectar() as con:
@@ -1761,6 +1890,7 @@ class Api:
             cambios = filas(con.execute("SELECT * FROM actividad WHERE fecha >= ? AND fecha < ? AND tipo != 'comprobante' ORDER BY fecha DESC, id DESC",
                                         (desde, hasta)))
         tokens = normalizar(q).split()
+        celus = self._nombres_celulares()
         def coincide(*textos):
             t = normalizar(" ".join(str(x or "") for x in textos))
             return all(k in t for k in tokens)
@@ -1784,7 +1914,8 @@ class Api:
                         "pasada": v.get("principal_id") if origen == "rapido" else None,
                         "items": [{"nombre": i["nombre"], "cantidad": i["cantidad"], "subtotal": i["subtotal"],
                                    "descontado": bool(i.get("descontado_id")) or i.get("origen") == "principal"} for i in items],
-                        "comprobante": v.get("comprobante"), "comprobante_hora": hora_foto(v["comprobante"]) if v.get("comprobante") else None}
+                        "comprobante": v.get("comprobante"), "comprobante_hora": hora_foto(v["comprobante"]) if v.get("comprobante") else None,
+                        "quien": f"{celus.get(v['dispositivo_id'], 'Celular')} (celular)" if v.get("dispositivo_id") else ""}
                 x = dia(v["fecha"]); x["ventas"].append(fila)
                 if fila["comprobante"]:
                     x["comprobantes"].append({"origen": origen, "venta": v["id"], "total": v["total"], "metodo_pago": fila["metodo_pago"],
@@ -2024,6 +2155,7 @@ class Api:
             rc.execute("UPDATE productos SET activo=0, actualizado=? WHERE id=?", (ahora(), int(rid)))
         return {"ok": True}
 
+    @una_escritura_a_la_vez
     def rapido_registrar_venta(self, items: list, metodo: str = "", descuento: float = 0, nota: str = "", fecha: str = "",
                                franja: str = ""):
         """Venta rápida: cada línea trae {origen, id, precio, cantidad=1}. El precio se puede cambiar.
@@ -2066,8 +2198,10 @@ class Api:
                     if not st or not st["activo"]:
                         inv = None   # el del inventario se borró: queda como rápido
                     elif st["stock"] < necesita[inv]:
-                        return {"ok": False, "error": f"Solo quedan {st['stock']} de «{nombre}» en el inventario. "
-                                                      "Si hay más, corrige el stock en Inventario antes de venderlo."}
+                        return {"ok": False, "error": f"{quedan_txt(st['stock']).capitalize()} de «{nombre}» en el inventario"
+                                                      + (": otra persona lo acaba de vender." if st["stock"] < 1 else ".")
+                                                      + " Si hay más, corrige el stock en Inventario antes de venderlo.",
+                                "quedan": st["stock"]}
                 lineas.append((origen, prod["id"], nombre, cant, prod["precio"], precio, inv))
                 subtotal += precio * cant
             try:
@@ -2077,8 +2211,8 @@ class Api:
             if descuento < 0 or descuento >= subtotal:
                 return {"ok": False, "error": "El descuento debe ser menor que el total de la venta"}
             total = round(subtotal - descuento, 2)
-            vid = rc.execute("INSERT INTO ventas (fecha, subtotal, descuento, total, metodo_pago, nota) VALUES (?,?,?,?,?,?)",
-                             (cuando, round(subtotal, 2), descuento, total, metodo, nota or "")).lastrowid
+            vid = rc.execute("INSERT INTO ventas (fecha, subtotal, descuento, total, metodo_pago, nota, dispositivo_id) VALUES (?,?,?,?,?,?,?)",
+                             (cuando, round(subtotal, 2), descuento, total, metodo, nota or "", _did())).lastrowid
             for origen, pid, nombre, cant, lista, precio, inv in lineas:
                 rc.execute("""INSERT INTO venta_items (venta_id, origen, producto_id, nombre, cantidad, precio_lista, precio_unit, subtotal, descontado_id)
                               VALUES (?,?,?,?,?,?,?,?,?)""", (vid, origen, pid, nombre, cant, lista, precio, round(precio * cant, 2), inv))
@@ -2088,6 +2222,7 @@ class Api:
         self.cambios += 1
         return {"ok": True, "id": vid, "total": total}
 
+    @una_escritura_a_la_vez
     def rapido_anular_venta(self, vid: int):
         with conectar_rapido() as rc:
             v = rc.execute("SELECT * FROM ventas WHERE id=?", (int(vid),)).fetchone()
@@ -2113,7 +2248,9 @@ class Api:
             with conectar() as con:
                 anuladas = {r[0] for r in con.execute(
                     f"SELECT id FROM ventas WHERE anulada = 1 AND id IN ({','.join('?' * len(ids))})", ids)}
+        nombres = Api._nombres_celulares() if any(v.get("dispositivo_id") for v in ventas) else {}
         for v in ventas:
+            v["quien"] = f"{nombres.get(v['dispositivo_id'], 'Celular')} (celular)" if v.get("dispositivo_id") else ""
             v["items"] = filas(rc.execute("SELECT * FROM venta_items WHERE venta_id=? ORDER BY id", (v["id"],)))
             v["extraida"] = bool(v["principal_id"])
             v["anulada_principal"] = v["principal_id"] in anuladas   # se anuló después en Ventas
@@ -2512,9 +2649,10 @@ class Api:
                     continue
                 costo = sum(p["costo"] * i["cantidad"] for i, p in lineas)
                 nota = f"Desde Rápido #{v['id']}" + (f" · {v['nota']}" if v["nota"] else "")
-                nid = con.execute("""INSERT INTO ventas (fecha, total, costo, nota, metodo_pago, descuento, rapido_id)
-                                     VALUES (?,?,?,?,?,?,?)""",
-                                  (v["fecha"], v["total"], round(costo, 2), nota, v["metodo_pago"], v["descuento"], v["id"])).lastrowid
+                nid = con.execute("""INSERT INTO ventas (fecha, total, costo, nota, metodo_pago, descuento, rapido_id, dispositivo_id)
+                                     VALUES (?,?,?,?,?,?,?,?)""",
+                                  (v["fecha"], v["total"], round(costo, 2), nota, v["metodo_pago"], v["descuento"], v["id"],
+                                   v.get("dispositivo_id"))).lastrowid
                 for i, p in lineas:
                     con.execute("""INSERT INTO venta_items (venta_id, producto_id, nombre, cantidad, precio_unit, costo_unit, subtotal)
                                    VALUES (?,?,?,?,?,?,?)""", (nid, p["id"], p["nombre_completo"], i["cantidad"], i["precio_unit"], p["costo"], i["subtotal"]))
@@ -2922,6 +3060,7 @@ class Api:
             self._log("deuda", f"Se eliminó la deuda «{a['nombre']}» de {dinero_txt(a['monto'])}", "", con)
         return {"ok": True}
 
+    @una_escritura_a_la_vez
     def pagar_deuda(self, did: int, monto, periodo: str, metodo: str = "Efectivo", foto: str = ""):
         """Registra un pago o un abono (si es menos de lo que falta) a un periodo de la deuda, con su comprobante."""
         metodo = " ".join(str(metodo or "Efectivo").split())[:40] or "Efectivo"
@@ -2944,8 +3083,8 @@ class Api:
                 nombre = f"deuda{d['id']}_pago_{uuid.uuid4().hex[:8]}.jpg"
                 (FOTOS_DIR / nombre).write_bytes(datos)
             try:
-                pid = con.execute("INSERT INTO deuda_pagos (deuda_id, periodo, monto, metodo, fecha, foto) VALUES (?,?,?,?,?,?)",
-                                  (d["id"], periodo, monto, metodo, ahora(), nombre)).lastrowid
+                pid = con.execute("INSERT INTO deuda_pagos (deuda_id, periodo, monto, metodo, fecha, foto, dispositivo_id) VALUES (?,?,?,?,?,?,?)",
+                                  (d["id"], periodo, monto, metodo, ahora(), nombre, _did())).lastrowid
             except Exception:
                 if nombre:
                     (FOTOS_DIR / nombre).unlink(missing_ok=True)
@@ -3190,6 +3329,7 @@ class Api:
             n = con.execute("UPDATE facturas SET anulada=1 WHERE id=? AND anulada=0", (int(fid),)).rowcount
         return {"ok": True} if n else {"ok": False, "error": "Esa factura ya no existe"}
 
+    @una_escritura_a_la_vez
     def pagar_facturas(self, ids: list, monto=None, metodo: str = "Efectivo", nota: str = ""):
         """Paga lo que se debe de una o varias facturas a crédito (todas juntas: «Pagué todo»).
         Con `monto` y una sola factura es un abono parcial."""
@@ -3217,8 +3357,8 @@ class Api:
             else:
                 pagos = [(f, f["debe"]) for f in fs]
             for f, m in pagos:
-                con.execute("INSERT INTO pagos_factura (factura_id, fecha, monto, metodo, nota) VALUES (?,?,?,?,?)",
-                            (f["id"], ahora(), m, metodo, " ".join(str(nota or "").split())))
+                con.execute("INSERT INTO pagos_factura (factura_id, fecha, monto, metodo, nota, dispositivo_id) VALUES (?,?,?,?,?,?)",
+                            (f["id"], ahora(), m, metodo, " ".join(str(nota or "").split()), _did()))
         return {"ok": True, "pagado": round(sum(m for _, m in pagos), 2), "facturas": len(pagos)}
 
     def cambiar_fecha_pago(self, ids: list, fecha_pago: str):
@@ -3564,6 +3704,388 @@ generado: {ahora()}
 Volver a [[Inicio]]
 """, encoding="utf-8")
         return {"ok": True, "ruta": str(archivo)}
+
+    # ================================================================ CELULARES: emparejar, roles y lo que ve cada uno
+    # El PC es la única base: el celular pide respuestas ya calculadas y escribe con estos mismos métodos.
+    CODIGO_SEGUNDOS = 600          # el código de emparejar sirve 10 minutos y una sola vez
+    PESTANAS = {"dueno": ["hoy", "vender", "registrar", "mes", "facturas", "deudas", "avisos"],
+                "vendedora": ["hoy", "vender", "registrar", "avisos"]}
+
+    def _negocio(self) -> dict:
+        """El id fijo del negocio (se crea una vez) y su nombre, en config.json."""
+        cfg = self._config()
+        n = cfg.get("negocio") if isinstance(cfg.get("negocio"), dict) else {}
+        if not n.get("id"):
+            n = {"id": str(uuid.uuid4()), "nombre": n.get("nombre") or "SC Móvil Tec"}
+            cfg["negocio"] = n
+            cfg.setdefault("token", self.token)
+            CONFIG_PATH.write_text(json.dumps(cfg), encoding="utf-8")
+        return n
+
+    def negocio(self):
+        """Contrato común (docs/contrato-resumen.md): quién es este negocio."""
+        n = self._negocio()
+        return {"id": n["id"], "nombre": n["nombre"], "tipo": "tienda", "app": "scmoviltec", "version": VERSION}
+
+    def guardar_nombre_negocio(self, nombre: str):
+        nombre = " ".join(str(nombre or "").split())[:60]
+        if not nombre:
+            return {"ok": False, "error": "Escribe el nombre de la tienda"}
+        n = self._negocio()
+        cfg = self._config()
+        cfg["negocio"] = {**n, "nombre": nombre}
+        cfg.setdefault("token", self.token)
+        CONFIG_PATH.write_text(json.dumps(cfg), encoding="utf-8")
+        return {"ok": True}
+
+    # ---------- conexión de lejos (Tailscale)
+    def revisar_remoto(self):
+        """Consulta Tailscale, pide su certificado y abre la dirección HTTPS para los celulares que están lejos."""
+        info = tailscale.consultar(DATA_DIR / "certs")
+        if info.get("cert") and self.puerto:
+            try:
+                self.puerto_https = servidor.iniciar_https(self, *info["cert"])
+            except (OSError, ValueError) as e:
+                info["error"] = f"No se pudo abrir la dirección segura: {e}"
+        info.pop("cert", None)
+        info["revisado"] = dt.datetime.now().timestamp()
+        self.remoto = info
+        return self.remoto_publico()
+
+    def remoto_publico(self):
+        r = self.remoto
+        return {k: r.get(k) for k in ("instalado", "conectado", "estado", "nombre", "https_activo", "error")} | {
+            "listo": bool(self.puerto_https and r.get("nombre")), "direccion": self.direcciones()["lejos"]}
+
+    def direcciones(self):
+        """Por dónde llega el celular: el Wi-Fi de la tienda y, si está listo, Tailscale."""
+        local = f"http://{servidor.ip_local()}:{self.puerto}" if self.puerto else None
+        lejos = f"https://{self.remoto['nombre']}:{self.puerto_https}" if self.puerto_https and self.remoto.get("nombre") else None
+        return {"local": local, "lejos": lejos}
+
+    def donde(self, ip: str) -> str:
+        """'lejos' si llegó por Tailscale desde otra red; 'local' si está en el Wi-Fi de la tienda."""
+        if not tailscale.es_tailscale(ip):
+            return "local"
+        if dt.datetime.now().timestamp() - (self.remoto.get("revisado") or 0) > 120:   # quién está directo cambia: se revisa cada 2 min
+            est = tailscale.consultar(DATA_DIR / "certs", con_cert=False)
+            self.remoto = {**self.remoto, "directos": est.get("directos", []), "revisado": dt.datetime.now().timestamp()}
+        return "local" if ip in (self.remoto.get("directos") or []) else "lejos"
+
+    # ---------- emparejar y desconectar
+    def celulares(self):
+        """Panel del PC: los celulares conectados, cuándo se usó cada uno y si fue en la tienda o de lejos."""
+        with conectar() as con:
+            ds = filas(con.execute("""SELECT id, nombre, rol, creado, ultimo_uso, donde, activo, desconectado_en
+                                      FROM dispositivos ORDER BY activo DESC, COALESCE(ultimo_uso, creado) DESC"""))
+        for d in ds:
+            d["activo"] = bool(d["activo"])
+            d["rol_txt"] = ROLES.get(d["rol"], d["rol"])
+        return {"celulares": ds, "remoto": self.remoto_publico(), "direcciones": self.direcciones(),
+                "negocio": self.negocio()}
+
+    def celular_codigo(self, nombre: str, rol: str):
+        """«Conectar un celular»: QR y código de 6 dígitos, de un solo uso, que vence en 10 minutos."""
+        nombre = " ".join(str(nombre or "").split())[:40]
+        if not nombre:
+            return {"ok": False, "error": "Escribe el nombre de quien va a usar el celular"}
+        if rol not in ROLES:
+            return {"ok": False, "error": "Elige si es Dueño o Vendedora"}
+        if not self.puerto:
+            return {"ok": False, "error": "No se pudo abrir el servidor (puertos ocupados)"}
+        ahora_s = dt.datetime.now().timestamp()
+        self._codigos = {c: v for c, v in self._codigos.items() if v["vence"] > ahora_s}
+        codigo = f"{secrets.randbelow(10 ** 6):06d}"
+        while codigo in self._codigos:
+            codigo = f"{secrets.randbelow(10 ** 6):06d}"
+        self._codigos[codigo] = {"nombre": nombre, "rol": rol, "vence": ahora_s + self.CODIGO_SEGUNDOS}
+        dirs = self.direcciones()
+        qr = lambda u: segno.make(u, error="m").svg_inline(scale=5, border=2, dark="#000000", light="#ffffff", omitsize=True)
+        out = {"ok": True, "codigo": codigo, "nombre": nombre, "rol": rol, "rol_txt": ROLES[rol], "segundos": self.CODIGO_SEGUNDOS,
+               "url": f"{dirs['local']}/m#par={codigo}", "url_lejos": None, "qr_lejos": None}
+        out["qr"] = qr(out["url"])
+        if dirs["lejos"]:
+            out["url_lejos"] = f"{dirs['lejos']}/m#par={codigo}"
+            out["qr_lejos"] = qr(out["url_lejos"])
+        return out
+
+    def celular_codigo_usado(self, codigo: str):
+        """El panel pregunta si ya se usó el código, para cerrar el QR y mostrar el celular nuevo."""
+        did = self._emparejados.get(str(codigo))
+        return {"usado": bool(did), "id": did}
+
+    def celular_cancelar_codigo(self, codigo: str):
+        self._codigos.pop(str(codigo), None)
+        return {"ok": True}
+
+    def emparejar(self, codigo: str, ip: str = ""):
+        """El celular manda el código: recibe su propio token (256 bits). El PC guarda solo su hash."""
+        codigo = re.sub(r"\D", "", str(codigo or ""))
+        c = self._codigos.pop(codigo, None)   # de un solo uso, sirva o no
+        if not c or c["vence"] < dt.datetime.now().timestamp():
+            return {"ok": False, "error": "Ese código no sirve o ya venció. Pide uno nuevo en el PC: Celulares → Conectar un celular."}
+        token = secrets.token_urlsafe(32)
+        with conectar() as con:
+            did = con.execute("""INSERT INTO dispositivos (nombre, rol, token_hash, creado, ultimo_uso, ultima_ip, donde)
+                                 VALUES (?,?,?,?,?,?,?)""",
+                              (c["nombre"], c["rol"], hash_token(token), ahora(), ahora(), ip, self.donde(ip))).lastrowid
+            self._log("celular", f"Se conectó el celular de {c['nombre']} ({ROLES[c['rol']]})", "", con)
+        self._emparejados[codigo] = did
+        self.cambios += 1
+        return {"ok": True, "token": token, "dispositivo": {"id": did, "nombre": c["nombre"], "rol": c["rol"], "rol_txt": ROLES[c["rol"]]}}
+
+    def celular_por_token(self, token: str, ip: str = ""):
+        """El celular dueño de ese token, si sigue conectado (si lo desconectaron, pierde el acceso al instante)."""
+        if not token:
+            return None
+        with conectar() as con:
+            d = con.execute("SELECT id, nombre, rol, ultimo_uso, ultima_ip FROM dispositivos WHERE token_hash=? AND activo=1",
+                            (hash_token(token),)).fetchone()
+            if not d:
+                return None
+            d = dict(d)
+            viejo = not d["ultimo_uso"] or (dt.datetime.now() - dt.datetime.fromisoformat(d["ultimo_uso"])).total_seconds() > 60
+            if viejo or d["ultima_ip"] != ip:   # se anota a lo sumo una vez por minuto
+                d["donde"] = self.donde(ip)
+                con.execute("UPDATE dispositivos SET ultimo_uso=?, ultima_ip=?, donde=? WHERE id=?", (ahora(), ip, d["donde"], d["id"]))
+        d.pop("ultima_ip", None)
+        d.pop("ultimo_uso", None)
+        return d
+
+    def celular_desconectar(self, did: int):
+        """Para un celular perdido o de alguien que ya no trabaja: deja de entrar al instante. No se borra su historial."""
+        with conectar() as con:
+            d = con.execute("SELECT nombre, rol FROM dispositivos WHERE id=? AND activo=1", (int(did),)).fetchone()
+            if not d:
+                return {"ok": False, "error": "Ese celular ya estaba desconectado"}
+            con.execute("UPDATE dispositivos SET activo=0, desconectado_en=? WHERE id=?", (ahora(), int(did)))
+            self._log("celular", f"Se desconectó el celular de {d['nombre']} ({ROLES.get(d['rol'], d['rol'])})", "", con)
+        return {"ok": True}
+
+    @staticmethod
+    def _nombres_celulares() -> dict:
+        with conectar() as con:
+            return {r["id"]: r["nombre"] for r in con.execute("SELECT id, nombre FROM dispositivos")}
+
+    @contextmanager
+    def como_celular(self, d: dict):
+        """Lo que se registre dentro queda a nombre de ese celular (ventas, productos, pagos, bitácora)."""
+        _CELULAR.d = d
+        try:
+            yield
+        finally:
+            _CELULAR.d = None
+
+    def peticion_previa(self, uid: str, did: int):
+        """Si esa petición ya se atendió (reintento por mala señal), su misma respuesta."""
+        with conectar() as con:
+            r = con.execute("SELECT dispositivo_id, respuesta FROM peticiones WHERE uid=?", (str(uid),)).fetchone()
+        if not r:
+            return None
+        if r["dispositivo_id"] != did:
+            return {"ok": False, "error": "Petición repetida de otro celular"}
+        return json.loads(r["respuesta"])
+
+    def guardar_peticion(self, uid: str, did: int, ruta: str, respuesta: dict):
+        with conectar() as con:
+            con.execute("INSERT OR IGNORE INTO peticiones (uid, dispositivo_id, fecha, ruta, respuesta) VALUES (?,?,?,?,?)",
+                        (str(uid), did, ahora(), ruta, json.dumps(respuesta, ensure_ascii=False)))
+            con.execute("DELETE FROM peticiones WHERE fecha < ?", ((dt.datetime.now() - dt.timedelta(days=30)).isoformat(timespec="seconds"),))
+
+    def anotar_celular(self, tipo: str, texto: str, origen: str = ""):
+        """Bitácora de lo que hizo el celular: «Vendió Laura (celular) · 3:12 p. m.» se arma con esto."""
+        self._log(tipo, texto, origen)
+
+    # ---------- lo que ve el celular (respuestas cortas, ya calculadas; sin costos para la vendedora)
+    def movil_yo(self, d: dict, ip: str = ""):
+        return {"id": d["id"], "nombre": d["nombre"], "rol": d["rol"], "rol_txt": ROLES.get(d["rol"], d["rol"]),
+                "donde": self.donde(ip), "negocio": self.negocio()["nombre"], "version": VERSION,
+                "pestanas": self.PESTANAS.get(d["rol"], []), "direcciones": self.direcciones(), "metodos": self.metodos_pago()}
+
+    def movil_hoy(self, rol: str):
+        hoy = dt.date.today().isoformat()
+        t = self.resumen("dia", hoy)
+        g = self.gastos_dia(hoy)
+        tot = t["totales"]
+        efectivo = sum(m["total"] for m in t["por_metodo"] if m["metodo"] == "Efectivo")
+        ultimas = [v for v in self.ventas_para_movil(25)["ventas"] if v["fecha"][:10] == hoy][:15]
+        return {"fecha": hoy, "vendido": round(tot["total"]), "ventas": tot["ventas"],
+                "por_metodo": [{"metodo": m["metodo"], "ventas": m["ventas"], "total": round(m["total"])} for m in t["por_metodo"]],
+                "gastos": round(g["total"]), "gastos_lista": [{"concepto": x["concepto"], "monto": round(x["monto"]), "metodo": x["metodo"]} for x in g["gastos"]],
+                "queda": round(tot["total"] - g["total"]), "efectivo_caja": round(efectivo - g["efectivo"]),
+                "ganancia": round(tot["ganancia"]) if rol == "dueno" else None,
+                "ultimas": [{k: v[k] for k in ("origen", "clave", "id", "fecha", "total", "metodo", "anulada", "comprobante", "items", "quien")}
+                            for v in ultimas]}
+
+    def movil_productos(self, q: str, rol: str):
+        """Para vender y para la foto: lo del inventario (con stock y foto) y los productos nuevos de Rápido."""
+        r = self.rapido_productos(q or "")
+        ids = [p["id"] for p in r["principal"]][:40]
+        extra = {}
+        if ids:
+            with conectar() as con:
+                extra = {x["id"]: x for x in filas(con.execute(
+                    f"SELECT id, foto, ubicacion, costo FROM productos WHERE id IN ({','.join('?' * len(ids))})", ids))}
+        dueno = rol == "dueno"
+        principal = [{"origen": "principal", "id": p["id"], "nombre": p["nombre"], "precio": round(p["precio"] or 0), "stock": p["stock"],
+                      "codigo": p["codigo"], "foto": extra.get(p["id"], {}).get("foto"), "ubicacion": extra.get(p["id"], {}).get("ubicacion") or "",
+                      **({"costo": round(extra.get(p["id"], {}).get("costo") or 0)} if dueno else {})} for p in r["principal"][:40]]
+        rapidos = [{"origen": "rapido", "id": p["id"], "nombre": p["nombre"], "precio": round(p["precio"] or 0),
+                    "stock": p["principal_stock"], "nuevo": not p["extraido"],
+                    **({"costo": round(p["costo"]) if p.get("costo") is not None else None} if dueno else {})}
+                   for p in r["rapidos"][:30]]
+        todos = principal + rapidos
+        todos.sort(key=lambda p: p["stock"] is not None and p["stock"] < 1)   # lo agotado al final
+        return {"productos": todos}
+
+    def movil_registrar_producto(self, p: dict, rol: str):
+        """Registrar producto desde el celular: tipo, referencias, precio y (opcional) cuántos hay."""
+        datos = {"tipo": p.get("tipo"), "refs": p.get("refs") or [], "precio": p.get("precio") or 0}
+        if rol == "dueno" and p.get("costo") not in (None, ""):
+            datos["costo"] = p.get("costo")
+        try:
+            cant = int(str(p.get("cantidad") or "0").strip() or 0)
+            float(datos["precio"] or 0)
+            float(datos.get("costo") or 0)
+        except ValueError:
+            return {"ok": False, "error": "Revisa el precio y la cantidad: solo números"}
+        if cant < 0 or cant > 10000:
+            return {"ok": False, "error": "Revisa la cantidad"}
+        if cant:
+            datos["stock"] = cant
+        r = self.guardar_producto(datos)
+        if r.get("ok"):
+            with conectar() as con:
+                nombre = self._productos_con_refs(con, "p.id = ?", (r["id"],))[0]["nombre_completo"]
+            self._log("producto", f"Registró «{nombre}»" + (f" con {cant} unidades" if cant else " (sin stock)"), "inventario")
+            self.cambios += 1
+            r = {"ok": True, "id": r["id"], "nombre": nombre}
+        return r
+
+    def movil_mes(self):
+        m = self.meta_mes()
+        return {k: (round(m[k]) if isinstance(m[k], float) and k != "margen" and k != "avance" else m[k])
+                for k in ("etiqueta", "meta", "vendido", "avance", "ganancia", "margen", "ventas", "ticket", "esperado", "proyeccion",
+                          "falta", "dias_restantes", "por_dia_necesario", "promedio_dia", "meta_hoy", "estado")} | {
+            "dias": [{"fecha": x["fecha"], "plan": round(x["plan"]), "vendido": round(x["vendido"])} for x in m["dias"]],
+            "consejos": m["consejos"][:3]}
+
+    def movil_facturas(self):
+        r = self.proveedores_resumen("mes")
+        hoy = dt.date.today()
+        grupos = []
+        for g in r["deudas"]:
+            grupos.append({"proveedor": g["proveedor"], "contacto": g["contacto"], "fecha_pago": g["fecha_pago"], "dias": g["dias"],
+                           "total": round(g["total"]), "facturas": [{"id": f["id"], "fecha": f["fecha"], "numero": f["numero"], "descripcion": f["descripcion"],
+                                                                      "total": round(f["total"]), "debe": round(f["debe"]), "foto": f["foto"]} for f in g["facturas"]]})
+        recientes = [{"id": f["id"], "proveedor": f["proveedor"], "fecha": f["fecha"], "descripcion": f["descripcion"], "total": round(f["total"]),
+                      "debe": round(f["debe"]), "modalidad": f["modalidad"], "foto": f["foto"]} for f in r["facturas"][:15]]
+        return {"etiqueta": r["etiqueta"], "debe_total": round(r["debe_total"]), "invertido": round(r["invertido"]),
+                "vencido": round(sum(g["total"] for g in r["deudas"] if g["dias"] < 0)), "grupos": grupos, "recientes": recientes,
+                "hoy": hoy.isoformat()}
+
+    def movil_foto_factura(self, fid: int, datos: bytes):
+        import base64
+        r = self.guardar_foto_factura(fid, base64.b64encode(datos).decode())
+        if r.get("ok"):
+            self._log("factura", f"Subió la foto de la factura #{int(fid)}", "")
+        return r
+
+    def movil_pagar_factura(self, fid: int, monto=None, metodo: str = "Efectivo"):
+        r = self.pagar_facturas([int(fid)], monto, metodo, "Desde el celular")
+        if r.get("ok"):
+            self._log("factura", f"Pagó {dinero_txt(r['pagado'])} de la factura #{int(fid)} ({metodo})", "")
+        return r
+
+    def movil_pagar_deuda(self, did: int, monto, periodo: str, metodo: str = "Efectivo", foto: str = ""):
+        r = self.pagar_deuda(did, monto, periodo, metodo, foto)
+        if r.get("ok"):
+            with conectar() as con:
+                n = con.execute("SELECT nombre FROM deudas WHERE id=?", (int(did),)).fetchone()
+            self._log("deuda", f"{'Abonó' if r['abono'] else 'Pagó'} {dinero_txt(r['monto'])} de «{n['nombre'] if n else did}» ({periodo})", "")
+        return r
+
+    def movil_avisos(self, rol: str):
+        """Lo mismo que el Inicio del PC. La vendedora solo ve los de stock y productos."""
+        t = self.tablero()
+        out = {"bajo_stock": t["bajo_stock"][:30], "conseguir": [{"id": r["id"], "texto": r["texto"], "nota": r["nota"]} for r in t["recordatorios"]],
+               "por_descontar": t["por_descontar"], "nuevos": self.pendientes_rapido()["productos"]}
+        if rol == "dueno":
+            out["proveedores"] = [{"proveedor": g["proveedor"], "dias": g["dias"], "total": round(g["total"]), "fecha_pago": g["fecha_pago"]} for g in t["deudas"]]
+            out["deudas_fijas"] = t["deudas_fijas"]
+        return out
+
+    def movil_vender(self, items: list, metodo: str = "", descuento=0, nota: str = ""):
+        """Vender desde el celular: el stock se vuelve a revisar aquí, de a una venta a la vez."""
+        lineas = [{"origen": "principal" if it.get("origen") == "principal" else "rapido", "id": int(it["id"]),
+                   "cantidad": int(it.get("cantidad") or 1), **({"precio": it["precio"]} if it.get("precio") not in (None, "") else {})}
+                  for it in (items or [])]
+        r = self.rapido_registrar_venta(lineas, metodo, descuento, nota)
+        if r.get("ok"):
+            with conectar_rapido() as rc:
+                det = ", ".join(f"{i['cantidad']}× {i['nombre']}" for i in rc.execute("SELECT nombre, cantidad FROM venta_items WHERE venta_id=?", (r["id"],)))
+            self._log("venta", f"Vendió {dinero_txt(r['total'])} ({metodo}): {det}", "rapido")
+        return r
+
+    # ---------- contrato de resumen (igual para la tienda, el taller y los que vengan)
+    def resumen_contrato(self, periodo: str = "dia", fecha: str = "", rol: str = "dueno"):
+        if periodo not in ("dia", "mes"):
+            return {"ok": False, "error": "periodo debe ser dia o mes"}
+        try:
+            ref = dt.date.fromisoformat(fecha).isoformat() if fecha else dt.date.today().isoformat()
+        except ValueError:
+            return {"ok": False, "error": "fecha debe ser AAAA-MM-DD"}
+        desde, hasta, _, _ = rango_periodo(periodo, ref)
+        t = self.resumen(periodo, ref)["totales"]
+        por_metodo = {m["metodo"]: round(m["total"]) for m in self.resumen(periodo, ref)["por_metodo"]}
+        gastos = sum(g["monto"] for g in self.gastos_entre(desde, hasta))
+        compras = self.proveedores_resumen(periodo, ref)["invertido"]
+        m = self.meta_mes(ref)
+        if periodo == "mes":
+            meta, avance = m["meta"], m["avance"]
+        else:
+            dia = next((x for x in m["dias"] if x["fecha"] == ref), None)
+            meta = dia["plan"] if dia else 0
+            avance = round(t["total"] / meta * 100, 1) if meta else 0
+        dueno = rol == "dueno"
+        return {"negocio_id": self.negocio()["id"], "periodo": periodo, "desde": desde, "hasta": hasta, "moneda": "COP",
+                "vendido": round(t["total"]), "ventas": t["ventas"], "por_metodo": por_metodo,
+                "gastos": round(gastos), "compras": round(compras) if dueno else None, "ganancia": round(t["ganancia"]) if dueno else None,
+                "meta": {"monto": round(meta), "avance": round(avance)},
+                "pendientes": self._pendientes_contrato(), "por_persona": self._por_persona(desde, hasta)}
+
+    def _pendientes_contrato(self):
+        hoy = dt.date.today()
+        vencidas = pronto = 0.0
+        with conectar() as con:
+            for d in self._deudas(con, "borrado = 0 AND activa = 1"):
+                p = proximo_pago_deuda(d, hoy)
+                if not p or not p["vence"]:
+                    continue
+                if p["vence"] < hoy:
+                    vencidas += p["falta"]
+                elif (p["vence"] - hoy).days <= 7:
+                    pronto += p["falta"]
+        return {"deudas_vencidas": round(vencidas), "por_vencer_7d": round(pronto),
+                "facturas_por_pagar": round(self.proveedores_resumen("dia")["debe_total"])}
+
+    def _por_persona(self, desde, hasta):
+        """Lo vendido por cada quien (celulares por su nombre; lo del PC como «PC»)."""
+        nombres = self._nombres_celulares()
+        tot = {}
+        with conectar() as con:
+            filas_p = con.execute("SELECT dispositivo_id, COUNT(*), COALESCE(SUM(total),0) FROM ventas WHERE anulada=0 AND fecha >= ? AND fecha < ? GROUP BY dispositivo_id",
+                                  (desde, hasta)).fetchall()
+        with conectar_rapido() as rc:
+            filas_r = rc.execute("""SELECT dispositivo_id, COUNT(*), COALESCE(SUM(total),0) FROM ventas
+                                    WHERE anulada=0 AND principal_id IS NULL AND fecha >= ? AND fecha < ? GROUP BY dispositivo_id""",
+                                 (desde, hasta)).fetchall()
+        for did, n, total in list(filas_p) + list(filas_r):
+            k = nombres.get(did, "PC") if did else "PC"
+            x = tot.setdefault(k, {"nombre": k, "vendido": 0, "ventas": 0})
+            x["vendido"] += total
+            x["ventas"] += n
+        return sorted(({**x, "vendido": round(x["vendido"])} for x in tot.values()), key=lambda x: -x["vendido"])
 
     def carpeta_datos(self):
         return str(DATA_DIR)

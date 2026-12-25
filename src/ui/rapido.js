@@ -457,7 +457,7 @@ function rVentaHTML(v, conFecha = false) {
     <div>${v.items.map((i) => `${i.cantidad}× ${esc(i.nombre)}${i.precio_unit !== i.precio_lista
       ? ` <span class="meta">a ${dinero(i.precio_unit)} <s>${dinero(i.precio_lista)}</s></span>` : ""}${i.descontado_id && !v.extraida ? ` <span class="meta" title="Ya se descontó del stock del inventario">· stock descontado</span>` : ""}`).join(" · ")}</div>
     ${v.descuento > 0 ? `<div class="meta">Descuento −${dinero(v.descuento)} (antes ${dinero(v.subtotal)})</div>` : ""}
-    <div class="fila"><span class="chip-metodo">${esc(v.metodo_pago)}</span>
+    <div class="fila"><span class="chip-metodo">${esc(v.metodo_pago)}</span>${v.quien ? ` <span class="chip quien-cel" title="Se vendió desde ese celular">${ico("smartphone")} ${esc(v.quien)}</span>` : ""}
       ${v.anulada ? `<span class="chip">anulada</span>`
         : v.anulada_principal ? `<span class="chip" title="Se pasó al inventario y luego se anuló en Ventas (venta #${v.principal_id})">Anulada en Ventas</span>`
         : v.extraida ? `<span class="chip ok" title="Ya está en el historial de Ventas del inventario principal">En inventario · venta #${v.principal_id}</span>`

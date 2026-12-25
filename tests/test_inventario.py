@@ -37,6 +37,8 @@ class Base(unittest.TestCase):
         self.api = app.Api()
 
     def tearDown(self):
+        import servidor
+        servidor.detener()
         for p in self._parches:
             p.stop()
         self._tmp.cleanup()
@@ -104,8 +106,9 @@ class TestProductos(Base):
         self.assertFalse(self.api.info_movil(pid)["ok"], "sin servidor no hay QR")
         self.api.puerto = 8765
         general, del_producto = self.api.info_movil(), self.api.info_movil(pid)
-        self.assertNotIn("&p=", general["url"])
-        self.assertTrue(del_producto["url"].endswith(f"/m?t={self.api.token}&p={pid}"), del_producto["url"])
+        self.assertNotIn("#foto=", general["url"])
+        self.assertTrue(del_producto["url"].endswith(f"/m#foto={pid}"), del_producto["url"])
+        self.assertNotIn(self.api.token, del_producto["url"], "el QR ya no lleva la llave: el celular emparejado la tiene")
         self.assertIn("<svg", del_producto["qr"])
         self.assertNotEqual(general["qr"], del_producto["qr"])
 
@@ -818,8 +821,8 @@ class TestRapidoSeguro(Base):
 
     def test_qr_directo_al_comprobante(self):
         self.api.puerto = 8765
-        self.assertTrue(self.api.info_movil(None, "rapido-7")["url"].endswith("&c=rapido-7"))
-        self.assertNotIn("&c=", self.api.info_movil(None, "rapido-7; borrar")["url"])
+        self.assertTrue(self.api.info_movil(None, "rapido-7")["url"].endswith("#comp=rapido-7"))
+        self.assertNotIn("#comp=", self.api.info_movil(None, "rapido-7; borrar")["url"])
 
     def test_el_celular_sube_el_comprobante_rapido(self):
         import json as _json
@@ -1149,7 +1152,7 @@ class TestIconoSCMoviltec(unittest.TestCase):
         import urllib.request, urllib.error
         import servidor
         with tempfile.TemporaryDirectory() as d:
-            puerto = servidor.iniciar(None, Path(d), self.UI / "movil.html", "tok", 18765)
+            puerto = servidor.iniciar(None, Path(d), self.UI, "tok", 18765)
             base = f"http://127.0.0.1:{puerto}"
             for ruta, tipo in (("/icono.ico", "image/x-icon"), ("/icono-180.png", "image/png")):
                 with urllib.request.urlopen(base + ruta, timeout=5) as r:
@@ -1157,7 +1160,7 @@ class TestIconoSCMoviltec(unittest.TestCase):
                     self.assertEqual(r.read(), (self.UI / ruta[1:]).read_bytes())
             with urllib.request.urlopen(base + "/", timeout=5) as r:
                 self.assertIn(b'href="/icono-180.png"', r.read())
-            for ruta in ("/app.js", "/logo.png", "/../app.py"):
+            for ruta in ("/app.js", "/logo.png", "/../app.py", "/celular/index.html", "/api/v1/hoy"):
                 with self.assertRaises(urllib.error.HTTPError, msg=ruta):
                     urllib.request.urlopen(base + ruta, timeout=5)
 
@@ -1472,3 +1475,251 @@ class TestPasarDiaGrande(Base):
 def sqlite3_error():
     import sqlite3
     return sqlite3.OperationalError("database is locked")
+
+
+class TestCelulares(Base):
+    """Celulares emparejados: nombre y rol, el rol lo hace cumplir el servidor, sin duplicados,
+    ventas al mismo tiempo, desconectar al instante, el QR viejo y el contrato de resumen."""
+
+    def setUp(self):
+        super().setUp()
+        self.api.iniciar_servidor()
+        self.base = f"http://127.0.0.1:{self.api.puerto}"
+
+    def pedir(self, ruta, token=None, datos=None, metodo=None, headers=None, crudo=None):
+        import json as _json, urllib.request, urllib.error
+        h = dict(headers or {})
+        if token:
+            h["Authorization"] = "Bearer " + token
+        cuerpo = crudo if crudo is not None else (_json.dumps(datos).encode() if datos is not None else None)
+        if datos is not None:
+            h.setdefault("Content-Type", "application/json")
+        req = urllib.request.Request(self.base + ruta, data=cuerpo, headers=h, method=metodo or ("POST" if cuerpo is not None else "GET"))
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, _json.loads(r.read() or b"null")
+        except urllib.error.HTTPError as e:
+            return e.code, _json.loads(e.read() or b"null")
+
+    def emparejar(self, nombre="Laura", rol="vendedora"):
+        c = self.api.celular_codigo(nombre, rol)
+        self.assertTrue(c["ok"], c)
+        self.assertRegex(c["codigo"], r"^\d{6}$")
+        self.assertIn(f"/m#par={c['codigo']}", c["url"])
+        st, r = self.pedir("/api/v1/emparejar", datos={"codigo": c["codigo"]})
+        self.assertEqual(st, 200, r)
+        self.assertGreaterEqual(len(r["token"]), 43, "token de 256 bits")
+        return r["token"], r["dispositivo"]["id"]
+
+    def test_emparejar_guarda_solo_el_hash_y_el_codigo_es_de_un_solo_uso(self):
+        c = self.api.celular_codigo("Laura", "vendedora")
+        st, r = self.pedir("/api/v1/emparejar", datos={"codigo": c["codigo"]})
+        self.assertEqual(st, 200)
+        with app.conectar() as con:
+            fila = dict(con.execute("SELECT * FROM dispositivos").fetchone())
+        self.assertNotIn(r["token"], str(fila))
+        self.assertEqual(fila["token_hash"], app.hash_token(r["token"]))
+        self.assertEqual((fila["nombre"], fila["rol"]), ("Laura", "vendedora"))
+        st, r2 = self.pedir("/api/v1/emparejar", datos={"codigo": c["codigo"]})
+        self.assertEqual(st, 400, "el mismo código no sirve dos veces")
+        self.assertTrue(self.api.celular_codigo_usado(c["codigo"])["usado"])
+        self.assertFalse(self.api.celular_codigo("", "dueno")["ok"])
+        self.assertFalse(self.api.celular_codigo("Ana", "jefe")["ok"])
+
+    def test_el_codigo_vence_a_los_10_minutos(self):
+        c = self.api.celular_codigo("Laura", "vendedora")
+        self.api._codigos[c["codigo"]]["vence"] -= 601
+        st, r = self.pedir("/api/v1/emparejar", datos={"codigo": c["codigo"]})
+        self.assertEqual(st, 400)
+        self.assertIn("venció", r["error"])
+
+    def test_limita_los_codigos_equivocados(self):
+        for _ in range(5):
+            self.assertEqual(self.pedir("/api/v1/emparejar", datos={"codigo": "000000"})[0], 400)
+        c = self.api.celular_codigo("Laura", "vendedora")
+        st, r = self.pedir("/api/v1/emparejar", datos={"codigo": c["codigo"]})
+        self.assertEqual(st, 429, "6.º intento en el mismo minuto: bloqueado aunque el código sea bueno")
+
+    def test_la_vendedora_no_ve_ganancias_costos_deudas_ni_facturas(self):
+        self.producto()
+        dueno, _ = self.emparejar("Uriel", "dueno")
+        vende, _ = self.emparejar("Laura", "vendedora")
+        for ruta in ("/api/v1/mes", "/api/v1/facturas", "/api/v1/deudas"):
+            self.assertEqual(self.pedir(ruta, vende)[0], 403, ruta)
+            self.assertEqual(self.pedir(ruta, dueno)[0], 200, ruta)
+        for ruta, datos in (("/api/v1/pagar-deuda", {"id": 1, "monto": 1, "periodo": "unica"}), ("/api/v1/pagar-factura", {"id": 1})):
+            self.assertEqual(self.pedir(ruta, vende, {**datos, "uid": "u" * 12})[0], 403, ruta)
+        st, h = self.pedir("/api/v1/hoy", vende)
+        self.assertIsNone(h["ganancia"])
+        self.assertIsNotNone(self.pedir("/api/v1/hoy", dueno)[1]["ganancia"])
+        prods = self.pedir("/api/v1/productos?q=vidrio", vende)[1]["productos"]
+        self.assertTrue(prods and all("costo" not in p for p in prods))
+        self.assertIn("costo", self.pedir("/api/v1/productos?q=vidrio", dueno)[1]["productos"][0])
+        res = self.pedir("/api/v1/resumen?periodo=mes", vende)[1]
+        self.assertIsNone(res["ganancia"]); self.assertIsNone(res["compras"])
+        self.assertEqual(self.pedir("/api/v1/yo", vende)[1]["pestanas"], ["hoy", "vender", "registrar", "avisos"])
+        self.assertIn("deudas", self.pedir("/api/v1/yo", dueno)[1]["pestanas"])
+        self.assertNotIn("proveedores", self.pedir("/api/v1/avisos", vende)[1])
+
+    def test_vender_anota_quien_y_no_duplica_si_se_reenvia(self):
+        pid = self.producto(stock=5)
+        tok, did = self.emparejar("Laura", "vendedora")
+        venta = {"items": [{"origen": "principal", "id": pid, "cantidad": 2}], "metodo": "Nequi", "uid": "venta-abc-123"}
+        st, r1 = self.pedir("/api/v1/vender", tok, venta)
+        self.assertTrue(r1["ok"], r1)
+        st, r2 = self.pedir("/api/v1/vender", tok, venta)
+        self.assertEqual(r2["id"], r1["id"])
+        self.assertTrue(r2["repetida"])
+        self.assertEqual(len(self.api.rapido_ventas()), 1, "la misma petición dos veces = una sola venta")
+        self.assertEqual(self.prod(pid)["stock"], 3)
+        self.assertEqual(self.pedir("/api/v1/vender", tok, {**venta, "uid": ""})[0], 400, "sin uid no se registra")
+        with app.conectar_rapido() as rc:
+            self.assertEqual(rc.execute("SELECT dispositivo_id FROM ventas").fetchone()[0], did)
+        hoy = self.pedir("/api/v1/hoy", tok)[1]
+        self.assertEqual(hoy["ultimas"][0]["quien"], "Laura (celular)")
+        with app.conectar() as con:
+            act = con.execute("SELECT quien, texto FROM actividad WHERE tipo='venta'").fetchone()
+        self.assertEqual(act["quien"], "Laura (celular)")
+        self.assertIn("Vendió", act["texto"])
+        self.api.rapido_registrar_venta([{"origen": "principal", "id": pid, "cantidad": 1}], "Efectivo")
+        self.assertEqual(self.api.ventas_para_movil()["ventas"][0]["quien"], "PC")
+        self.assertEqual({x["nombre"] for x in self.api.resumen_contrato("dia")["por_persona"]}, {"Laura", "PC"})
+
+    def test_dos_celulares_venden_el_ultimo_al_mismo_tiempo(self):
+        import threading as th
+        pid = self.producto(stock=1)
+        a, _ = self.emparejar("Laura", "vendedora")
+        b, _ = self.emparejar("Uriel", "dueno")
+        res = {}
+        def vender(nombre, tok):
+            res[nombre] = self.pedir("/api/v1/vender", tok, {"items": [{"origen": "principal", "id": pid}], "metodo": "Efectivo", "uid": f"ultimo-{nombre}"})[1]
+        hilos = [th.Thread(target=vender, args=x) for x in (("a", a), ("b", b))]
+        for h in hilos:
+            h.start()
+        for h in hilos:
+            h.join()
+        oks = [r for r in res.values() if r["ok"]]
+        malas = [r for r in res.values() if not r["ok"]]
+        self.assertEqual((len(oks), len(malas)), (1, 1), res)
+        self.assertIn("ya no queda", malas[0]["error"].lower())
+        self.assertEqual(self.prod(pid)["stock"], 0, "nunca queda en negativo")
+
+    def test_solo_queda_uno(self):
+        pid = self.producto(stock=1)
+        tok, _ = self.emparejar()
+        r = self.pedir("/api/v1/vender", tok, {"items": [{"origen": "principal", "id": pid, "cantidad": 2}], "metodo": "Efectivo", "uid": "dos-de-uno-1"})[1]
+        self.assertIn("Solo queda 1", r["error"])
+
+    def test_desconectar_quita_el_acceso_al_instante(self):
+        tok, did = self.emparejar()
+        self.assertEqual(self.pedir("/api/v1/yo", tok)[0], 200)
+        self.assertTrue(self.api.celular_desconectar(did)["ok"])
+        st, r = self.pedir("/api/v1/yo", tok)
+        self.assertEqual(st, 401)
+        self.assertTrue(r["emparejar"])
+        self.assertFalse(self.api.celulares()["celulares"][0]["activo"], "queda en la lista como desconectado (no se borra)")
+        self.assertEqual(self.pedir("/api/v1/yo", "token-inventado")[0], 401)
+
+    def test_el_qr_viejo_sigue_sirviendo_con_su_aviso(self):
+        import urllib.request
+        pid = self.producto()
+        with urllib.request.urlopen(f"{self.base}/m?t={self.api.token}", timeout=5) as r:
+            self.assertIn("Empareja este celular para seguir usándolo".encode(), r.read())
+        with urllib.request.urlopen(f"{self.base}/m", timeout=5) as r:
+            self.assertIn(b"Conecta este celular", r.read(), "sin el token viejo abre la app nueva")
+        st, prods = self.pedir("/api/productos?q=vidrio", headers={"X-Token": self.api.token})
+        self.assertEqual((st, prods[0]["id"]), (200, pid))
+        self.assertEqual(self.pedir(f"/api/foto?id={pid}", crudo=JPEG, headers={"X-Token": self.api.token, "Content-Type": "image/jpeg"})[1]["ok"], True)
+        self.assertEqual(self.pedir("/api/v1/hoy", self.api.token)[0], 401, "el token viejo no entra a lo nuevo")
+
+    def test_fotos_desde_el_celular(self):
+        pid = self.producto()
+        tok, did = self.emparejar()
+        st, r = self.pedir(f"/api/v1/foto?id={pid}", tok, crudo=JPEG, headers={"Content-Type": "image/jpeg", "X-Uid": "foto-uid-0001"})
+        self.assertTrue(r["ok"], r)
+        foto = self.prod(pid)["foto"]
+        import urllib.request
+        req = urllib.request.Request(f"{self.base}/fotos/{foto}", headers={"Authorization": "Bearer " + tok})
+        self.assertEqual(urllib.request.urlopen(req, timeout=5).read(), JPEG)
+        st, r = self.pedir(f"/api/v1/foto?id={pid}", tok, crudo=JPEG + b"0" * (2 * 1024 * 1024), headers={"Content-Type": "image/jpeg", "X-Uid": "foto-uid-0002"})
+        self.assertEqual(st, 413, "más de 2 MB: se rechaza")
+
+    def test_registrar_producto_desde_el_celular(self):
+        tok, did = self.emparejar("Laura", "vendedora")
+        st, r = self.pedir("/api/v1/producto", tok, {"tipo": "Estuche 360", "refs": ["A15"], "precio": "25000", "cantidad": "4", "costo": "9000", "uid": "prod-uid-001"})
+        self.assertTrue(r["ok"], r)
+        p = self.prod(r["id"])
+        self.assertEqual((p["stock"], p["precio"], p["costo"]), (4, 25000, 0), "la vendedora no pone costos")
+        with app.conectar() as con:
+            self.assertEqual(con.execute("SELECT dispositivo_id FROM productos WHERE id=?", (r["id"],)).fetchone()[0], did)
+        self.assertEqual(self.pedir("/api/v1/producto", tok, {"tipo": "Estuche 360", "refs": ["A15"], "uid": "prod-uid-001"})[1]["id"], r["id"])
+
+    def test_el_dueno_paga_una_deuda_y_una_factura(self):
+        dueno, did = self.emparejar("Uriel", "dueno")
+        d = self.api.guardar_deuda({"nombre": "Luz", "categoria": "Servicios", "monto": 100000, "frecuencia": "unica",
+                                    "vence": (app.dt.date.today() - app.dt.timedelta(days=2)).isoformat()})["id"]
+        self.assertEqual(self.api.resumen_contrato("dia")["pendientes"]["deudas_vencidas"], 100000)
+        st, r = self.pedir("/api/v1/pagar-deuda", dueno, {"id": d, "monto": 40000, "periodo": "unica", "metodo": "Nequi", "uid": "deuda-uid-1"})
+        self.assertTrue(r["ok"] and r["abono"], r)
+        self.assertEqual(self.api.resumen_contrato("dia")["pendientes"]["deudas_vencidas"], 60000)
+        f = self.api.guardar_factura({"proveedor": "Mayorista", "descripcion": "20 vidrios", "total": 200000, "modalidad": "credito",
+                                      "fecha": app.dt.date.today().isoformat(), "fecha_pago": app.dt.date.today().isoformat()})
+        self.assertTrue(f["ok"], f)
+        self.assertEqual(self.pedir("/api/v1/facturas", dueno)[1]["debe_total"], 200000)
+        st, r = self.pedir("/api/v1/pagar-factura", dueno, {"id": f["id"], "metodo": "Efectivo", "uid": "fact-uid-1"})
+        self.assertTrue(r["ok"], r)
+        with app.conectar() as con:
+            self.assertEqual(con.execute("SELECT dispositivo_id FROM pagos_factura").fetchone()[0], did)
+            self.assertEqual(con.execute("SELECT dispositivo_id FROM deuda_pagos").fetchone()[0], did)
+
+    def test_contrato_de_resumen(self):
+        pid = self.producto(costo=3000, precio=15000)
+        self.api.rapido_registrar_venta([{"origen": "principal", "id": pid, "cantidad": 2}], "Nequi")
+        self.api.crear_gasto("Almuerzo", 10000)
+        tok, _ = self.emparejar("Uriel", "dueno")
+        neg = self.pedir("/api/v1/negocio", tok)[1]
+        self.assertEqual(set(neg), {"id", "nombre", "tipo", "app", "version"})
+        self.assertEqual((neg["tipo"], neg["app"], neg["version"]), ("tienda", "scmoviltec", app.VERSION))
+        self.assertEqual(app.Api().negocio()["id"], neg["id"], "el id del negocio no cambia")
+        r = self.pedir("/api/v1/resumen?periodo=dia", tok)[1]
+        self.assertEqual(set(r), {"negocio_id", "periodo", "desde", "hasta", "moneda", "vendido", "ventas", "por_metodo", "gastos", "compras",
+                                  "ganancia", "meta", "pendientes", "por_persona"})
+        self.assertEqual((r["vendido"], r["ventas"], r["por_metodo"], r["gastos"], r["moneda"]), (30000, 1, {"Nequi": 30000}, 10000, "COP"))
+        self.assertEqual(r["ganancia"], 24000)
+        self.assertEqual(set(r["pendientes"]), {"deudas_vencidas", "por_vencer_7d", "facturas_por_pagar"})
+        self.assertEqual(self.pedir("/api/v1/resumen?periodo=anio", tok)[0], 400)
+        self.assertTrue(self.api.guardar_nombre_negocio("SC Móvil Tec Centro")["ok"])
+        self.assertEqual(self.pedir("/api/v1/negocio", tok)[1]["nombre"], "SC Móvil Tec Centro")
+
+    def test_cors_solo_para_las_direcciones_del_pc(self):
+        import urllib.request
+        propia = self.api.direcciones()["local"]
+        req = urllib.request.Request(self.base + "/api/v1/yo", method="OPTIONS", headers={"Origin": propia})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual(r.headers["Access-Control-Allow-Origin"], propia)
+        req = urllib.request.Request(self.base + "/api/v1/yo", method="OPTIONS", headers={"Origin": "https://otro-sitio.com"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertIsNone(r.headers["Access-Control-Allow-Origin"])
+
+    def test_proximo_pago_igual_que_en_la_pantalla(self):
+        hoy = app.dt.date(2026, 12, 25)
+        d = {"monto": 900000, "frecuencia": "mensual", "dia_pago": 31, "desde": "2026-11-01", "pagos": [{"periodo": "2026-11", "monto": 900000}]}
+        self.assertEqual(app.proximo_pago_deuda(d, hoy), {"vence": app.dt.date(2026, 12, 31), "periodo": "2026-12", "falta": 900000})
+        d["dia_pago"] = 30
+        d["desde"] = "2027-02-01"; d["pagos"] = []
+        self.assertEqual(app.proximo_pago_deuda(d, hoy)["vence"], app.dt.date(2027, 2, 28), "mes corto: el último día")
+
+
+class TestTailscale(unittest.TestCase):
+    def test_lee_el_estado_y_quien_esta_directo_en_la_tienda(self):
+        import json as _json
+        import tailscale
+        est = tailscale.leer_estado(_json.dumps({
+            "BackendState": "Running", "Self": {"DNSName": "pc-tienda.tail123.ts.net.", "TailscaleIPs": ["100.64.0.1", "fd7a::1"]},
+            "CertDomains": ["pc-tienda.tail123.ts.net"],
+            "Peer": {"a": {"TailscaleIPs": ["100.64.0.2"], "CurAddr": "192.168.1.40:41641"},
+                     "b": {"TailscaleIPs": ["100.64.0.3"], "CurAddr": "181.50.10.2:41641"}, "c": {"TailscaleIPs": ["100.64.0.4"], "CurAddr": ""}}}))
+        self.assertEqual((est["conectado"], est["nombre"], est["ips"], est["https_activo"]), (True, "pc-tienda.tail123.ts.net", ["100.64.0.1"], True))
+        self.assertEqual(est["directos"], ["100.64.0.2"])
+        self.assertTrue(tailscale.es_tailscale("100.100.1.1"))
+        self.assertFalse(tailscale.es_tailscale("192.168.1.5"))
