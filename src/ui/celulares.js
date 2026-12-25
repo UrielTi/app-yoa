@@ -28,16 +28,17 @@ async function pintarCelulares() {
 
 function pintarRemoto(r) {
   const pasos = `<ol class="pasos">
-      <li>Instala <b>Tailscale</b> en este PC desde <b>tailscale.com/download</b> y entra con una cuenta de la tienda (sirve Google).</li>
-      <li>Instala la app <b>Tailscale</b> en el celular del dueño y entra con la <b>misma cuenta</b>.</li>
+      <li>Instala <b>Tailscale</b> en este PC desde <b>tailscale.com/download</b> y entra con <b>tu cuenta de Tailscale</b>. Si ya está instalado, déjalo con la cuenta que tiene: el PC solo puede estar en una cuenta a la vez.</li>
+      <li>En el celular del dueño, instala la app <b>Tailscale</b> y entra con <b>esa misma cuenta</b> (o compártele este PC desde la cuenta).</li>
       <li>En <b>login.tailscale.com/admin/dns</b> activa <b>MagicDNS</b> y <b>HTTPS Certificates</b>.</li>
       <li>Toca <b>Revisar de nuevo</b>.</li></ol>`;
   let html;
   if (r.listo) html = `<p class="ok-txt"><b>Lista.</b> Los celulares con Tailscale prendido entran desde cualquier lugar: <b>${esc(r.direccion)}</b></p>
-      <p class="meta">El PC tiene que quedar prendido y con la app abierta. Nada queda abierto a internet.</p>`;
+      <p class="meta">El PC tiene que quedar prendido y con la app abierta. Nada queda abierto a internet.
+      Para otro celular: entra a Tailscale con la misma cuenta de este PC, o compártele el equipo desde esa cuenta.</p>`;
   else if (!r.instalado) html = `<p class="meta">Para ver las ventas y registrar desde la casa, sin abrir nada a internet. Es gratis.</p>${pasos}`;
   else if (!r.conectado) html = `<p class="aviso-txt">${{ Stopped: "Tailscale está <b>apagado</b> en este PC: toca su ícono junto al reloj y elige <b>Connect</b>.",
-      NeedsLogin: "Falta <b>iniciar sesión</b> en Tailscale en este PC: toca su ícono junto al reloj y elige <b>Log in</b>.",
+      NeedsLogin: "Falta <b>iniciar sesión</b> en Tailscale en este PC: toca su ícono junto al reloj, elige <b>Log in</b> y entra con la cuenta de Tailscale que ya usas en este PC.",
       Starting: "Tailscale se está conectando… espera unos segundos." }[r.estado] || "Tailscale está instalado pero no conectado en este PC."}</p>`;
   else if (!r.https_activo) html = `<p class="aviso-txt">Tailscale está conectado como <b>${esc(r.nombre)}</b>, pero falta activar los certificados HTTPS: en <b>login.tailscale.com/admin/dns</b> activa <b>MagicDNS</b> y <b>HTTPS Certificates</b>.</p>`;
   else html = `<p class="error-txt">${esc(r.error || "No se pudo abrir la dirección de lejos.")}</p>${pasos}`;
