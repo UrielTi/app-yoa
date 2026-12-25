@@ -14,6 +14,7 @@
   <button data-vista="inventario" data-ico="package">Inventario</button>
   <button data-vista="ventas" data-ico="shopping-cart" hidden>Ventas</button>
   <button data-vista="proveedores" data-ico="truck">Proveedores</button>
+  <button data-vista="deudas" data-ico="wallet" title="Deudas y gastos fijos: arriendo, servicios, préstamos">Deudas</button>
   <button data-vista="reportes" data-ico="chart-column">Reportes</button>
   <button data-vista="registros" data-ico="clipboard-list">Registros</button>
   <button data-vista="anotaciones" data-ico="notebook-pen" title="Qué le sirve y qué no a cada marca o modelo">Anotaciones</button>
@@ -317,6 +318,27 @@
     </div>
   </section>
 
+  <!-- DEUDAS Y GASTOS FIJOS: arriendo, servicios, préstamos… y cuánto generar por día -->
+  <section id="v-deudas" class="vista">
+    <header>
+      <h1>Deudas y gastos fijos</h1>
+      <span class="sub">Arriendo, servicios, internet, préstamos…</span>
+      <button class="primario" id="dg-nueva" data-ico="plus">Anotar deuda o gasto fijo</button>
+    </header>
+    <div class="panel dg-resumen">
+      <h2 data-ico="target">Lo que tienes que generar</h2>
+      <div class="tarjetas" id="dg-kpis"></div>
+      <div class="grid2">
+        <div id="dg-mes"></div>
+        <div class="dg-consejo" id="dg-consejo"></div>
+      </div>
+    </div>
+    <div class="panel" style="margin-top:16px">
+      <h2>Tus deudas y pagos fijos</h2>
+      <ul class="lista dg-lista" id="dg-lista"></ul>
+    </div>
+  </section>
+
   <!-- ANOTACIONES: qué le sirve y qué no a cada marca o modelo -->
   <section id="v-anotaciones" class="vista">
     <header>
@@ -564,5 +586,7 @@
 <script src="apartados.js"></script>
 <script src="metricas.js"></script>
 <script src="extras.js"></script>
+<script src="deudas-datos.js"></script>
+<script src="deudas.js"></script>
 </body>
 </html>

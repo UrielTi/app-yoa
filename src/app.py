@@ -298,6 +298,121 @@ CREATE INDEX IF NOT EXISTS ix_ritems_venta ON venta_items(venta_id);
 """
 
 
+# Deudas y gastos fijos: arriendo, servicios, préstamos… (pagos mensuales o de una sola vez).
+CATEGORIAS_DEUDA = ["Arriendo", "Servicios", "Internet", "Préstamo", "Proveedor", "Nómina", "Otro"]
+ESQUEMA_DEUDAS = """
+CREATE TABLE IF NOT EXISTS deudas (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre      TEXT NOT NULL,              -- «Arriendo del local», «Luz»
+    categoria   TEXT NOT NULL DEFAULT 'Otro',
+    monto       REAL NOT NULL,              -- valor de cada pago
+    frecuencia  TEXT NOT NULL DEFAULT 'mensual',   -- 'mensual' o 'unica'
+    dia_pago    INTEGER,                    -- 1–31 si es mensual (en un mes corto, el último día)
+    vence       TEXT,                       -- fecha límite si es de un solo pago
+    aviso_dias  INTEGER NOT NULL DEFAULT 5, -- cuántos días antes recordar
+    desde       TEXT NOT NULL,              -- desde cuándo cuenta (el próximo mes si lo de este ya se pagó)
+    acreedor    TEXT DEFAULT '',            -- a quién se le paga
+    notas       TEXT DEFAULT '',            -- número de cuenta, referencia…
+    activa      INTEGER NOT NULL DEFAULT 1, -- 0 = pausada, ya no recuerda
+    borrado     INTEGER NOT NULL DEFAULT 0,
+    creado      TEXT NOT NULL,
+    actualizado TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS deuda_pagos (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    deuda_id  INTEGER NOT NULL REFERENCES deudas(id),
+    periodo   TEXT NOT NULL,               -- «2026-12» o «unica»
+    monto     REAL NOT NULL,
+    metodo    TEXT NOT NULL DEFAULT 'Efectivo',
+    fecha     TEXT NOT NULL,
+    foto      TEXT,                        -- comprobante (opcional)
+    anulado   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_deuda_pagos ON deuda_pagos(deuda_id);
+CREATE TABLE IF NOT EXISTS deuda_fotos (    -- facturas y recibos ligados a la deuda
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    deuda_id  INTEGER NOT NULL REFERENCES deudas(id),
+    archivo   TEXT NOT NULL,
+    creado    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS avisos_vistos (  -- recordatorios ya mostrados (uno al día por deuda y periodo)
+    clave TEXT PRIMARY KEY,
+    fecha TEXT NOT NULL
+);
+"""
+
+
+def validar_deuda(d: dict) -> dict:
+    """Revisa lo que llega del formulario. Devuelve los campos limpios o lanza ValueError con el motivo."""
+    import calendar
+    d = d or {}
+    nombre = " ".join(str(d.get("nombre") or "").split())[:80]
+    if not nombre:
+        raise ValueError("Escribe qué es (ej.: Arriendo del local)")
+    try:
+        monto = round(float(d.get("monto")), 2)
+    except (TypeError, ValueError):
+        raise ValueError("Escribe el valor de cada pago") from None
+    if not monto >= 0 or monto > 1e12:
+        raise ValueError("El valor no puede ser negativo")
+    frecuencia = str(d.get("frecuencia") or "mensual")
+    if frecuencia not in ("mensual", "unica"):
+        raise ValueError("Elige si es cada mes o un solo pago")
+    dia_pago = vence = None
+    if frecuencia == "mensual":
+        try:
+            dia_pago = int(d.get("dia_pago"))
+        except (TypeError, ValueError):
+            raise ValueError("Escribe el día del mes en que se paga (1 a 31)") from None
+        if not 1 <= dia_pago <= 31:
+            raise ValueError("El día de pago va de 1 a 31")
+    elif d.get("vence"):
+        try:
+            vence = dt.date.fromisoformat(str(d["vence"])[:10]).isoformat()
+        except ValueError:
+            raise ValueError("La fecha límite no es válida") from None
+    try:
+        aviso = int(d.get("aviso_dias") if d.get("aviso_dias") not in (None, "") else 5)
+    except (TypeError, ValueError):
+        raise ValueError("Los días de aviso deben ser un número") from None
+    if not 0 <= aviso <= 60:
+        raise ValueError("Los días de aviso van de 0 a 60")
+    categoria = str(d.get("categoria") or "Otro")
+    if categoria not in CATEGORIAS_DEUDA:
+        categoria = "Otro"
+    hoy = dt.date.today()
+    if d.get("ya_pagado") and frecuencia == "mensual":   # lo de este mes ya está pagado: cuenta desde el próximo
+        desde = (hoy.replace(day=calendar.monthrange(hoy.year, hoy.month)[1]) + dt.timedelta(days=1)).isoformat()
+    else:
+        desde = hoy.isoformat()
+    return {"nombre": nombre, "categoria": categoria, "monto": monto, "frecuencia": frecuencia, "dia_pago": dia_pago,
+            "vence": vence, "aviso_dias": aviso, "desde": desde, "activa": 0 if d.get("activa") is False else 1,
+            "acreedor": " ".join(str(d.get("acreedor") or "").split())[:120], "notas": str(d.get("notas") or "").strip()[:500]}
+
+
+def validar_pago_deuda(deuda: dict, pagos: list, periodo: str, monto) -> float:
+    """Un pago o abono: monto > 0, periodo válido para la deuda y no más de lo que falta. Lanza ValueError."""
+    try:
+        monto = round(float(monto), 2)
+    except (TypeError, ValueError):
+        raise ValueError("Escribe cuánto pagas") from None
+    if not monto > 0:
+        raise ValueError("El pago debe ser mayor que 0")
+    periodo = str(periodo or "")
+    if deuda["frecuencia"] == "unica":
+        if periodo != "unica":
+            raise ValueError("Periodo de pago no válido")
+    elif not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", periodo):
+        raise ValueError("Periodo de pago no válido")
+    pagado = sum(float(x["monto"]) for x in pagos if x["periodo"] == periodo)
+    falta = round(float(deuda["monto"]) - pagado, 2)
+    if falta <= 0:
+        raise ValueError("Ese pago ya está completo")
+    if monto > falta + 0.005:
+        raise ValueError(f"Solo faltan {dinero_txt(falta)} de ese pago")
+    return monto
+
+
 def ahora() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
@@ -565,6 +680,7 @@ class Api:
             con.executescript(ESQUEMA)
             con.executescript(ESQUEMA_APARTADOS)
             con.executescript(ESQUEMA_EXTRA)
+            con.executescript(ESQUEMA_DEUDAS)
             # migración: bases creadas antes de existir las fotos
             cols = [r["name"] for r in con.execute("PRAGMA table_info(productos)")]
             if "foto" not in cols:
@@ -2727,6 +2843,151 @@ class Api:
         return {"fecha": d, "gastos": lista, "total": round(sum(g["monto"] for g in lista), 2),
                 "efectivo": round(sum(g["monto"] for g in lista if g["metodo"] == "Efectivo"), 2)}
 
+    # ================================================================ DEUDAS Y GASTOS FIJOS
+    # Los cálculos (próximo pago, estado, plan por día) están en ui/deudas-datos.js; aquí se guarda y se valida.
+    @staticmethod
+    def _deudas(con, donde: str = "borrado = 0", args=()):
+        ds = filas(con.execute(f"SELECT * FROM deudas WHERE {donde} ORDER BY id", args))
+        if not ds:
+            return []
+        ids = [d["id"] for d in ds]
+        marcas = ",".join("?" * len(ids))
+        pagos, fotos = {}, {}
+        for x in filas(con.execute(f"SELECT * FROM deuda_pagos WHERE anulado = 0 AND deuda_id IN ({marcas}) ORDER BY fecha, id", ids)):
+            pagos.setdefault(x["deuda_id"], []).append(x)
+        for x in filas(con.execute(f"SELECT * FROM deuda_fotos WHERE deuda_id IN ({marcas}) ORDER BY id", ids)):
+            fotos.setdefault(x["deuda_id"], []).append(x)
+        for d in ds:
+            d["activa"] = bool(d["activa"])
+            d["pagos"] = pagos.get(d["id"], [])
+            d["fotos"] = fotos.get(d["id"], [])
+        return ds
+
+    def deudas_lista(self):
+        """Las deudas con sus pagos y fotos, y lo que entró y salió este mes (para «Lo que tienes que generar»)."""
+        hoy = dt.date.today()
+        ini = hoy.replace(day=1)
+        fin = (ini + dt.timedelta(days=32)).replace(day=1)
+        pv = self.proveedores_resumen("mes", hoy.isoformat())
+        gastos = round(sum(g["monto"] for g in self.gastos_entre(ini.isoformat(), fin.isoformat())), 2)
+        with conectar() as con:
+            deudas = self._deudas(con)
+        return {"deudas": deudas, "categorias": CATEGORIAS_DEUDA,
+                "mes": {"desde": ini.isoformat(), "hasta": fin.isoformat(), "etiqueta": pv["etiqueta"],
+                        "vendido": pv["vendido"], "mercancia": round(pv["contado"] + pv["pagado_periodo"], 2), "gastos": gastos}}
+
+    def guardar_deuda(self, d: dict):
+        try:
+            v = validar_deuda(d)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        with conectar() as con:
+            if d.get("id"):
+                a = con.execute("SELECT * FROM deudas WHERE id=? AND borrado=0", (int(d["id"]),)).fetchone()
+                if not a:
+                    return {"ok": False, "error": "Esa deuda ya no existe"}
+                pagado = con.execute("SELECT COALESCE(MAX(t),0) FROM (SELECT SUM(monto) t FROM deuda_pagos WHERE deuda_id=? AND anulado=0 GROUP BY periodo)",
+                                     (a["id"],)).fetchone()[0]
+                if v["monto"] < pagado - 0.005:
+                    return {"ok": False, "error": f"Ya se abonaron {dinero_txt(pagado)} a un pago: el valor no puede ser menor"}
+                if a["frecuencia"] != v["frecuencia"] and con.execute("SELECT 1 FROM deuda_pagos WHERE deuda_id=? AND anulado=0", (a["id"],)).fetchone():
+                    return {"ok": False, "error": "Ya tiene pagos: no se puede cambiar entre «cada mes» y «un solo pago». Anota una deuda nueva."}
+                con.execute("""UPDATE deudas SET nombre=?, categoria=?, monto=?, frecuencia=?, dia_pago=?, vence=?, aviso_dias=?,
+                               acreedor=?, notas=?, activa=?, actualizado=? WHERE id=?""",
+                            (v["nombre"], v["categoria"], v["monto"], v["frecuencia"], v["dia_pago"], v["vence"], v["aviso_dias"],
+                             v["acreedor"], v["notas"], v["activa"], ahora(), a["id"]))
+                did = a["id"]
+            else:
+                did = con.execute("""INSERT INTO deudas (nombre, categoria, monto, frecuencia, dia_pago, vence, aviso_dias, desde,
+                                     acreedor, notas, activa, creado, actualizado) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                  (v["nombre"], v["categoria"], v["monto"], v["frecuencia"], v["dia_pago"], v["vence"], v["aviso_dias"],
+                                   v["desde"], v["acreedor"], v["notas"], v["activa"], ahora(), ahora())).lastrowid
+        return {"ok": True, "id": did}
+
+    def borrar_deuda(self, did: int):
+        """No se borra de verdad: queda marcada (y sus pagos siguen en la base)."""
+        with conectar() as con:
+            a = con.execute("SELECT nombre, monto FROM deudas WHERE id=? AND borrado=0", (int(did),)).fetchone()
+            if not a:
+                return {"ok": False, "error": "Esa deuda ya no existe"}
+            con.execute("UPDATE deudas SET borrado=1, actualizado=? WHERE id=?", (ahora(), int(did)))
+            self._log("deuda", f"Se eliminó la deuda «{a['nombre']}» de {dinero_txt(a['monto'])}", "", con)
+        return {"ok": True}
+
+    def pagar_deuda(self, did: int, monto, periodo: str, metodo: str = "Efectivo", foto: str = ""):
+        """Registra un pago o un abono (si es menos de lo que falta) a un periodo de la deuda, con su comprobante."""
+        metodo = " ".join(str(metodo or "Efectivo").split())[:40] or "Efectivo"
+        try:
+            datos = foto_jpeg(foto) if foto else None
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        with conectar() as con:
+            d = con.execute("SELECT * FROM deudas WHERE id=? AND borrado=0", (int(did),)).fetchone()
+            if not d:
+                return {"ok": False, "error": "Esa deuda ya no existe"}
+            pagos = filas(con.execute("SELECT periodo, monto FROM deuda_pagos WHERE deuda_id=? AND anulado=0", (d["id"],)))
+            try:
+                monto = validar_pago_deuda(dict(d), pagos, periodo, monto)
+            except ValueError as e:
+                return {"ok": False, "error": str(e)}
+            nombre = None
+            if datos:
+                FOTOS_DIR.mkdir(parents=True, exist_ok=True)
+                nombre = f"deuda{d['id']}_pago_{uuid.uuid4().hex[:8]}.jpg"
+                (FOTOS_DIR / nombre).write_bytes(datos)
+            try:
+                pid = con.execute("INSERT INTO deuda_pagos (deuda_id, periodo, monto, metodo, fecha, foto) VALUES (?,?,?,?,?,?)",
+                                  (d["id"], periodo, monto, metodo, ahora(), nombre)).lastrowid
+            except Exception:
+                if nombre:
+                    (FOTOS_DIR / nombre).unlink(missing_ok=True)
+                raise
+        falta = round(d["monto"] - sum(x["monto"] for x in pagos if x["periodo"] == periodo) - monto, 2)
+        return {"ok": True, "id": pid, "monto": monto, "falta": max(falta, 0), "abono": falta > 0.005}
+
+    def anular_pago_deuda(self, pid: int):
+        with conectar() as con:
+            x = con.execute("""SELECT p.monto, p.periodo, d.nombre FROM deuda_pagos p JOIN deudas d ON d.id = p.deuda_id
+                               WHERE p.id=? AND p.anulado=0""", (int(pid),)).fetchone()
+            if not x:
+                return {"ok": False, "error": "Ese pago ya no existe"}
+            con.execute("UPDATE deuda_pagos SET anulado=1 WHERE id=?", (int(pid),))
+            self._log("deuda", f"Se quitó un pago de {dinero_txt(x['monto'])} de «{x['nombre']}» ({x['periodo']})", "", con)
+        return {"ok": True}
+
+    def guardar_foto_deuda(self, did: int, b64: str):
+        try:
+            datos = foto_jpeg(b64)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        if not datos:
+            return {"ok": False, "error": "No llegó ninguna foto"}
+        with conectar() as con:
+            if not con.execute("SELECT 1 FROM deudas WHERE id=? AND borrado=0", (int(did),)).fetchone():
+                return {"ok": False, "error": "Esa deuda ya no existe"}
+            FOTOS_DIR.mkdir(parents=True, exist_ok=True)
+            nombre = f"deuda{int(did)}_{uuid.uuid4().hex[:8]}.jpg"
+            (FOTOS_DIR / nombre).write_bytes(datos)
+            fid = con.execute("INSERT INTO deuda_fotos (deuda_id, archivo, creado) VALUES (?,?,?)", (int(did), nombre, ahora())).lastrowid
+        return {"ok": True, "id": fid, "archivo": nombre}
+
+    def borrar_foto_deuda(self, fid: int):
+        with conectar() as con:
+            f = con.execute("SELECT archivo FROM deuda_fotos WHERE id=?", (int(fid),)).fetchone()
+            if not f:
+                return {"ok": False, "error": "Esa foto ya no existe"}
+            con.execute("DELETE FROM deuda_fotos WHERE id=?", (int(fid),))
+        (FOTOS_DIR / f["archivo"]).unlink(missing_ok=True)
+        return {"ok": True}
+
+    def deudas_avisos_nuevos(self, claves: list):
+        """De los recordatorios de hoy («deuda:id:periodo:día»), cuáles no se han mostrado. Los marca como vistos."""
+        claves = [str(c)[:80] for c in (claves or [])][:200]
+        with conectar() as con:
+            nuevas = [c for c in claves if not con.execute("SELECT 1 FROM avisos_vistos WHERE clave=?", (c,)).fetchone()]
+            con.executemany("INSERT OR IGNORE INTO avisos_vistos (clave, fecha) VALUES (?,?)", [(c, ahora()) for c in nuevas])
+        return nuevas
+
     # ================================================================ ANOTACIONES (qué sirve y qué no a cada modelo)
     def listar_anotaciones(self, q: str = ""):
         with conectar() as con:
@@ -3225,6 +3486,8 @@ class Api:
         res["rapido"] = self._rapido_dia(hoy, manana)
         res["gastos"] = self.gastos_dia(hoy)
         res["deudas"] = self.deudas_por_vencer()
+        with conectar() as con:
+            res["deudas_fijas"] = self._deudas(con)
         res["por_descontar"] = self.rapido_por_descontar()["unidades"]
         return res
 

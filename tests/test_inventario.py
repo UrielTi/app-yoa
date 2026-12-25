@@ -1143,6 +1143,136 @@ class TestPantalla(unittest.TestCase):
 
 
 
+class TestDeudas(Base):
+    """Deudas y gastos fijos: validación, pagos y abonos, fotos, pausar y eliminar sin perder nada."""
+
+    def deuda(self, **extra):
+        d = {"nombre": "Arriendo del local", "categoria": "Arriendo", "monto": 900000, "frecuencia": "mensual", "dia_pago": 5, **extra}
+        r = self.api.guardar_deuda(d)
+        self.assertTrue(r["ok"], r)
+        return r["id"]
+
+    def una(self, did):
+        return next(d for d in self.api.deudas_lista()["deudas"] if d["id"] == did)
+
+    def test_valida_lo_que_llega(self):
+        malas = [({"nombre": "", "monto": 1, "dia_pago": 5}, "Escribe qué es"),
+                 ({"nombre": "Luz", "monto": -1, "dia_pago": 5}, "negativo"),
+                 ({"nombre": "Luz", "monto": "x", "dia_pago": 5}, "valor"),
+                 ({"nombre": "Luz", "monto": 1, "frecuencia": "semanal"}, "cada mes"),
+                 ({"nombre": "Luz", "monto": 1, "frecuencia": "mensual", "dia_pago": 32}, "1 a 31"),
+                 ({"nombre": "Luz", "monto": 1, "frecuencia": "mensual"}, "día del mes"),
+                 ({"nombre": "Luz", "monto": 1, "frecuencia": "unica", "vence": "mañana"}, "fecha"),
+                 ({"nombre": "Luz", "monto": 1, "dia_pago": 5, "aviso_dias": 99}, "aviso")]
+        for d, error in malas:
+            r = self.api.guardar_deuda(d)
+            self.assertFalse(r["ok"], d)
+            self.assertIn(error, r["error"], d)
+        self.assertEqual(self.api.deudas_lista()["deudas"], [])
+        did = self.deuda(categoria="Inventada", aviso_dias="")
+        d = self.una(did)
+        self.assertEqual((d["categoria"], d["aviso_dias"], d["desde"]), ("Otro", 5, app.dt.date.today().isoformat()))
+
+    def test_ya_pagado_este_mes_cuenta_desde_el_proximo(self):
+        with mock.patch.object(app.dt, "date", wraps=app.dt.date) as fecha:
+            fecha.today.return_value = app.dt.date(2026, 12, 25)
+            v = app.validar_deuda({"nombre": "Luz", "monto": 1, "dia_pago": 28, "ya_pagado": True})
+        self.assertEqual(v["desde"], "2027-01-01")
+
+    def test_pagos_y_abonos(self):
+        did = self.deuda(monto=120000)
+        r = self.api.pagar_deuda(did, 50000, "2026-12", "Efectivo")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["abono"])
+        self.assertEqual(r["falta"], 70000)
+        self.assertIn("Solo faltan $70.000", self.api.pagar_deuda(did, 80000, "2026-12")["error"])
+        for periodo in ("2026-13", "unica", "", "12-2026"):
+            self.assertIn("Periodo", self.api.pagar_deuda(did, 1000, periodo)["error"])
+        self.assertIn("mayor que 0", self.api.pagar_deuda(did, 0, "2026-12")["error"])
+        import base64
+        r = self.api.pagar_deuda(did, 70000, "2026-12", "Transferencia", "data:image/jpeg;base64," + base64.b64encode(JPEG).decode())
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(r["abono"])
+        self.assertIn("completo", self.api.pagar_deuda(did, 1, "2026-12")["error"])
+        pagos = self.una(did)["pagos"]
+        self.assertEqual([p["monto"] for p in pagos], [50000, 70000])
+        self.assertTrue((app.FOTOS_DIR / pagos[1]["foto"]).is_file())
+        # un pago anotado mal se quita y vuelve a quedar pendiente
+        self.assertTrue(self.api.anular_pago_deuda(pagos[0]["id"])["ok"])
+        self.assertEqual(self.api.pagar_deuda(did, 50000, "2026-12")["falta"], 0)
+        self.assertFalse(self.api.anular_pago_deuda(pagos[0]["id"])["ok"])
+
+    def test_pago_unico_y_foto_que_no_es_jpeg(self):
+        did = self.deuda(nombre="Préstamo de Juan", categoria="Préstamo", frecuencia="unica", monto=2000000, vence="2027-03-01", dia_pago=None)
+        self.assertEqual(self.una(did)["vence"], "2027-03-01")
+        self.assertIn("Periodo", self.api.pagar_deuda(did, 1000, "2026-12")["error"])
+        self.assertIn("JPEG", self.api.pagar_deuda(did, 1000, "unica", "Efectivo", b"PNG...")["error"])
+        self.assertEqual(self.una(did)["pagos"], [])
+        self.assertTrue(self.api.pagar_deuda(did, 500000, "unica")["ok"])
+
+    def test_no_baja_el_valor_por_debajo_de_lo_abonado_ni_cambia_la_frecuencia(self):
+        did = self.deuda(monto=100000)
+        self.api.pagar_deuda(did, 80000, "2026-12")
+        self.assertIn("no puede ser menor", self.api.guardar_deuda({"id": did, "nombre": "Arriendo", "monto": 50000, "dia_pago": 5})["error"])
+        self.assertIn("un solo pago", self.api.guardar_deuda({"id": did, "nombre": "Arriendo", "monto": 100000, "frecuencia": "unica"})["error"])
+        r = self.api.guardar_deuda({"id": did, "nombre": "Arriendo local 2", "monto": 110000, "dia_pago": 10, "activa": False})
+        self.assertTrue(r["ok"], r)
+        d = self.una(did)
+        self.assertEqual((d["nombre"], d["monto"], d["dia_pago"], d["activa"]), ("Arriendo local 2", 110000, 10, False))
+
+    def test_fotos_y_eliminar_sin_perder_los_pagos(self):
+        did = self.deuda()
+        f = self.api.guardar_foto_deuda(did, JPEG)
+        self.assertTrue(f["ok"], f)
+        self.assertFalse(self.api.guardar_foto_deuda(did, b"no")["ok"])
+        self.assertEqual(len(self.una(did)["fotos"]), 1)
+        self.assertTrue(self.api.borrar_foto_deuda(f["id"])["ok"])
+        self.assertFalse((app.FOTOS_DIR / f["archivo"]).exists())
+        self.api.pagar_deuda(did, 900000, "2026-12")
+        self.assertTrue(self.api.borrar_deuda(did)["ok"])
+        self.assertEqual(self.api.deudas_lista()["deudas"], [])
+        with app.conectar() as con:   # queda en la base, marcada, con su pago
+            self.assertEqual(con.execute("SELECT borrado FROM deudas WHERE id=?", (did,)).fetchone()[0], 1)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM deuda_pagos WHERE deuda_id=?", (did,)).fetchone()[0], 1)
+        self.assertFalse(self.api.borrar_deuda(did)["ok"])
+        self.assertFalse(self.api.pagar_deuda(did, 1, "2027-01")["ok"])
+
+    def test_resumen_del_mes_e_inicio(self):
+        self.producto(stock=10)
+        hoy = app.dt.date.today().isoformat()
+        self.api.crear_gasto("Almuerzo", 12000)
+        did = self.deuda()
+        r = self.api.deudas_lista()
+        self.assertEqual(r["mes"]["desde"], hoy[:8] + "01")
+        self.assertEqual(r["mes"]["gastos"], 12000)
+        self.assertEqual(r["categorias"], app.CATEGORIAS_DEUDA)
+        self.assertEqual([d["id"] for d in self.api.tablero()["deudas_fijas"]], [did])
+
+    def test_recordatorio_una_vez_por_dia(self):
+        claves = ["deuda:1:2026-12:2026-12-25", "deuda:2:2026-12:2026-12-25"]
+        self.assertEqual(self.api.deudas_avisos_nuevos(claves), claves)
+        self.assertEqual(self.api.deudas_avisos_nuevos(claves + ["deuda:1:2026-12:2026-12-26"]), ["deuda:1:2026-12:2026-12-26"])
+
+    def test_no_toca_reportes_ni_registros(self):
+        import json
+        import re
+        foto = lambda: re.sub(r'"id_mov": \d+', "", json.dumps((self.api.resumen("mes"), self.api.bitacora("mes")), sort_keys=True))  # id_mov es un contador
+        self.producto(stock=10)
+        antes = foto()
+        did = self.deuda()
+        self.api.pagar_deuda(did, 900000, app.dt.date.today().strftime("%Y-%m"))
+        self.assertEqual(foto(), antes)
+
+    def test_calculos_en_node(self):
+        """Las pruebas de deudas-datos.js (si Node está instalado)."""
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node no está instalado")
+        r = subprocess.run([node, "--test", str(RAIZ / "tests" / "deudas.test.js")], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
 class TestReferenciasEnVender(Base):
     def test_busca_y_muestra_todas_las_referencias(self):
         r = self.api.rapido_guardar_producto({"nombre": "lente de camara 17 pro max", "precio": 20000,

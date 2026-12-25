@@ -249,7 +249,7 @@ function recuperarCarritos() {
 
 async function refrescar() {
   const tareas = { inicio: pintarInicio, inventario: pintarInventario, registros: pintarRegistros, ventas: pintarVentas, reportes: pintarReportes, rapido: pintarRapido,
-    proveedores: pintarProveedores, anotaciones: pintarAnotaciones };
+    proveedores: pintarProveedores, anotaciones: pintarAnotaciones, deudas: pintarDeudas };
   cargarListas();
   actualizarPendientes();
   await tareas[estado.vista]();
@@ -653,7 +653,7 @@ async function pintarRegistros() {
       <li><span class="reg-hora">${hora(b.fecha)}</span><span class="reg-cuerpo"><span>${esc(b.cliente || "Apartado")}</span><span class="meta">${esc(b.metodo)}</span></span><strong>${dinero(b.monto)}</strong></li>`).join("")}</ul></div>` : "";
     const cambios = bloque("cambios", "Cambios", "pencil", d.cambios.length, `<ul class="reg-lista">${d.cambios.map((c) => `
       <li><span class="reg-hora">${hora(c.fecha)}</span><span class="reg-cuerpo"><span>${esc(c.texto)}</span>
-        <span class="meta">${{ cambio: "Edición", anulada: "Venta anulada", eliminado: "Eliminado", gasto: "Gasto borrado" }[c.tipo] || esc(c.tipo)}${c.origen === "rapido" ? ` · ${ico("zap")} Vender` : c.origen === "ventas" ? " · Ventas" : ""}</span></span></li>`).join("")}</ul>`);
+        <span class="meta">${{ cambio: "Edición", anulada: "Venta anulada", eliminado: "Eliminado", gasto: "Gasto borrado", deuda: "Deudas" }[c.tipo] || esc(c.tipo)}${c.origen === "rapido" ? ` · ${ico("zap")} Vender` : c.origen === "ventas" ? " · Ventas" : ""}</span></span></li>`).join("")}</ul>`);
     return `
     <div class="panel dia-reg">
       <div class="dia-cab">
@@ -1100,6 +1100,7 @@ window.addEventListener("pywebviewready", async () => {
   enlazarRapido();
   enlazarApartados();
   enlazarNuevos();    // gastos, descontar, anotaciones y proveedores (extras.js)
+  enlazarDeudas();    // deudas y gastos fijos (deudas.js)
   api.version().then((v) => ($("#version").textContent = "v" + v));
   estado.movil = await api.info_movil();
   await cargarListas();

@@ -926,3 +926,26 @@ label.chk input { width: auto; }
 dialog.dia-nuevo { max-width: 440px; }
 dialog.dia-nuevo h2 { color: var(--aviso); }
 #dia-nuevo-txt { font-size: 17px; font-weight: 600; text-transform: none; }
+
+/* ---------- Deudas y gastos fijos */
+.dg-resumen .grid2 { margin-top: 4px; }
+.dg-resumen h3 { font-size: 15px; margin: 0 0 8px; }
+.dg-cuenta { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.dg-cuenta li { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
+.dg-cuenta .dg-queda { border-top: 1px solid var(--borde); padding-top: 6px; margin-top: 2px; font-size: 16px; }
+.dg-consejo { border: 1px solid var(--borde); border-radius: 10px; padding: 12px 14px; background: color-mix(in srgb, var(--acento) 6%, var(--superficie)); }
+.dg-consejo p { margin: 0 0 6px; line-height: 1.45; }
+.dg-consejo svg.ico { width: 16px; height: 16px; vertical-align: -3px; }
+.dg-lista { display: flex; flex-direction: column; gap: 10px; }
+.dg-lista > li.dg-item { display: flex; flex-direction: column; align-items: stretch; gap: 4px; border: 1px solid var(--borde); border-radius: 10px; padding: 12px 14px; }
+.dg-item .fila { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.dg-item.dg-vencida { border-color: color-mix(in srgb, var(--peligro) 55%, var(--borde)); background: color-mix(in srgb, var(--peligro) 5%, var(--superficie)); }
+.dg-item.dg-pronto { border-color: color-mix(in srgb, var(--aviso) 55%, var(--borde)); }
+.dg-item.dg-pagada, .dg-item.dg-pausada { opacity: .72; }
+.dg-check { display: flex; align-items: center; gap: 8px; margin: 6px 0; cursor: pointer; }
+.dg-fotos { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.dg-foto { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--borde); border-radius: 8px; padding: 3px 6px; }
+.dg-foto img { width: 48px; height: 48px; object-fit: cover; border-radius: 6px; }
+.dg-pagos li { display: flex; justify-content: space-between; gap: 8px; }
+.ff label.dg-check { display: flex; flex-direction: row; justify-content: flex-start; align-items: center; gap: 8px; }
+.dg-check input { width: auto; flex: none; margin: 0; }

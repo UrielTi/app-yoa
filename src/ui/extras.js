@@ -160,9 +160,12 @@ function pintarAvisosInicio(t) {
   const deudas = (t.deudas || []).map((g) => `<button class="aviso-deuda ${g.dias < 0 ? "vencida" : ""}" data-ir-prov>
       ${ico("truck")}<span><b>${g.dias < 0 ? `Venció hace ${cuantos(-g.dias, "día")}` : g.dias === 0 ? "Hoy" : "Mañana"} hay que pagarle ${dinero(g.total)} a ${esc(g.proveedor)}</b>
       <span class="meta">${cuantos(g.facturas.length, "factura")} a crédito · toca para verlas</span></span>${ico("arrow-right")}</button>`).join("");
-  $("#ini-avisos").innerHTML = deudas + '<div id="ini-descontar"></div>';
+  const fijas = avisoDeudasFijasHTML(t.deudas_fijas || []);   // deudas y gastos fijos (deudas.js)
+  $("#ini-avisos").innerHTML = fijas.html + deudas + '<div id="ini-descontar"></div>';
   avisoDescontar("#ini-descontar", t.por_descontar);
   $$("#ini-avisos [data-ir-prov]").forEach((b) => (b.onclick = () => irA("proveedores")));
+  $$("#ini-avisos [data-ir-deudas]").forEach((b) => (b.onclick = () => irA("deudas")));
+  recordarDeudasHoy(fijas.es);
 }
 
 /* ================================================================ ANOTACIONES */
