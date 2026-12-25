@@ -1149,3 +1149,7 @@ dialog[open]::backdrop { animation: fondo-entra .3s ease; backdrop-filter: blur(
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* Vender seleccionado: el rayo oscuro sobre el amarillo (en blanco casi no se veía) */
+.nav button.nav-rapido.activo .nav-ico { color: #3a2200; }
+.nav button.nav-rapido.activo .nav-ico svg.ico { color: #3a2200; stroke-width: 2.4; }
