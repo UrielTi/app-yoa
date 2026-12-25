@@ -24,7 +24,7 @@ import webview
 import corrector
 import servidor
 
-APP_NAME = "Inventario"
+APP_NAME = "SCMoviltec · Ventas e inventario"
 VERSION = "1.7.3"
 # "usuario/repositorio" público en GitHub donde se publican los Releases con el .exe.
 # Vacío = el actualizador queda apagado.
@@ -740,9 +740,17 @@ class Api:
             CONFIG_PATH.write_text(json.dumps({**self._config(), "token": token}), encoding="utf-8")  # conserva las preferencias
             return token
 
+    def abrir_repositorio(self):
+        """«Acerca de»: abre la página del proyecto en el navegador (solo esa dirección)."""
+        import webbrowser
+        if GITHUB_REPO:
+            webbrowser.open(f"https://github.com/{GITHUB_REPO}")
+        return {"ok": bool(GITHUB_REPO)}
+
     # ---------- preferencias de la interfaz (tema, avisos ocultos)
     # La ventana borra su memoria (localStorage) al cerrarse, así que se guardan en config.json.
-    PREFERENCIAS = {"tema": ("light", "dark"), "r-pend-oculto": None}
+    PREFERENCIAS = {"tema": ("light", "dark", "claro", "oscuro", "medianoche", "grafito", "arena", "menta"),
+                    "r-pend-oculto": None, "menu_plegado": (True,)}
 
     def _config(self) -> dict:
         try:

@@ -37,7 +37,7 @@ const estado = {
 function aviso(msg, mal = false) {
   const a = $("#aviso");
   a.textContent = msg;
-  a.className = "ver" + (mal ? " mal" : "");
+  a.className = "ver" + (mal ? " mal" : " ok");
   clearTimeout(aviso.t);
   aviso.t = setTimeout(() => (a.className = ""), 2600);
 }
@@ -831,14 +831,7 @@ const abreviar = (v) => v >= 1e6 ? (v / 1e6).toFixed(1).replace(/\.0$/, "") + "M
 function enlazar() {
   $$(".nav button[data-vista]").forEach((b) => b.addEventListener("click", () => irA(b.dataset.vista)));
 
-  // tema claro/oscuro: se recuerda en config.json (la ventana borra su memoria al cerrarse)
-  const tema = pref("tema") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-  document.documentElement.dataset.theme = tema;
-  $("#tema").onclick = () => {
-    const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    document.documentElement.dataset.theme = t;
-    ponerPref("tema", t);
-  };
+  // temas, menú y «Acerca de»: personalidad.js (el tema se recuerda en config.json)
 
   // inicio: buscador de disponibilidad
   const bi = $("#buscar-inicio"), desp = $("#desp-inicio");
@@ -1101,6 +1094,8 @@ window.addEventListener("pywebviewready", async () => {
   enlazarApartados();
   enlazarNuevos();    // gastos, descontar, anotaciones y proveedores (extras.js)
   enlazarDeudas();    // deudas y gastos fijos (deudas.js)
+  enlazarPersonalidad();   // temas, menú plegable, animaciones y Acerca de (personalidad.js)
+  enlazarAyuda();          // botón flotante de ayuda (ayuda.js)
   api.version().then((v) => ($("#version").textContent = "v" + v));
   estado.movil = await api.info_movil();
   await cargarListas();

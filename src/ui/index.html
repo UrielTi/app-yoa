@@ -2,13 +2,19 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<title>Inventario</title>
+<title>SCMoviltec</title>
 <link rel="stylesheet" href="estilos.css">
 <link rel="icon" href="icono.png">
 </head>
 <body>
 <aside class="nav">
-  <div class="marca">Inventario</div>
+  <div class="marca">
+    <span class="logo" aria-hidden="true"><svg viewBox="0 0 40 40"><defs><linearGradient id="lg-logo" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--logo-a)"/><stop offset="1" style="stop-color:var(--logo-b)"/></linearGradient></defs>
+      <rect width="40" height="40" rx="11" fill="url(#lg-logo)"/><rect class="logo-cel" x="12.5" y="7" width="15" height="26" rx="3.5" fill="none" stroke="#fff" stroke-width="2.2"/>
+      <path class="logo-rayo" d="M21.6 11.5 16.6 20.4h4.1l-1.4 7.6 5.2-9.2h-4.2z" fill="#fff"/></svg></span>
+    <span class="marca-txt"><b>SCMoviltec</b><small>Ventas e inventario</small></span>
+    <button class="nav-plegar" id="nav-plegar" type="button"></button>
+  </div>
   <button data-vista="rapido" data-ico="zap" class="nav-rapido" title="Vender y registrar al instante (Alt+R)">Vender</button>
   <button data-vista="inicio" class="activo" data-ico="house">Inicio</button>
   <button data-vista="inventario" data-ico="package">Inventario</button>
@@ -20,7 +26,8 @@
   <button data-vista="anotaciones" data-ico="notebook-pen" title="Qué le sirve y qué no a cada marca o modelo">Anotaciones</button>
   <div class="nav-pie">
     <button id="abrir-movil" data-ico="smartphone">Celular</button>
-    <button id="tema" title="Cambiar tema" data-ico="sun-moon">Tema</button>
+    <button id="tema" title="Elegir tema de colores" data-ico="palette">Tema</button>
+    <button id="acerca" title="Qué es, cómo usarlo y quién lo hizo" data-ico="info">Acerca de</button>
     <div class="version" id="version"></div>
   </div>
 </aside>
@@ -588,5 +595,7 @@
 <script src="extras.js"></script>
 <script src="deudas-datos.js"></script>
 <script src="deudas.js"></script>
+<script src="personalidad.js"></script>
+<script src="ayuda.js"></script>
 </body>
 </html>

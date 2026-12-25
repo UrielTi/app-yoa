@@ -150,7 +150,7 @@ function graficoMeta(m) {
   svg += `<path class="l-plan" d="${pts.map((p, i) => `${i ? "L" : "M"}${x(i)},${y(p.plan)}`).join("")}"/>`;
   const reales = pts.filter((p) => p.real != null);
   if (reales.length) {
-    svg += `<path class="l-real" d="${reales.map((p, i) => `${i ? "L" : "M"}${x(i)},${y(p.real)}`).join("")}"/>`;
+    svg += `<path class="l-real" pathLength="1" d="${reales.map((p, i) => `${i ? "L" : "M"}${x(i)},${y(p.real)}`).join("")}"/>`;
     const u = reales.length - 1;
     if (m.estado === "actual" && u < n - 1) svg += `<path class="l-proy" d="M${x(u)},${y(reales[u].real)}L${x(n - 1)},${y(m.proyeccion)}"/>`;
     svg += `<circle class="p-real" cx="${x(u)}" cy="${y(reales[u].real)}" r="4"/>`;
@@ -230,7 +230,7 @@ function grafico(serie, sel = "#grafico", { pico = -1, alto = 240, fmtK = null }
     const cx = mL + ancho * i + ancho / 2, h = H - mB - y(d.v);
     if (d.v > 0) {
       const r = Math.min(4, bw / 2, h), x0 = cx - bw / 2, yb = H - mB, yt = yb - h;
-      svg += `<path class="barra ${i === pico ? "pico" : ""}" data-i="${i}" d="M${x0},${yb}V${yt + r}Q${x0},${yt} ${x0 + r},${yt}H${x0 + bw - r}Q${x0 + bw},${yt} ${x0 + bw},${yt + r}V${yb}Z"/>`;
+      svg += `<path class="barra ${i === pico ? "pico" : ""}" data-i="${i}" style="--i:${i}" d="M${x0},${yb}V${yt + r}Q${x0},${yt} ${x0 + r},${yt}H${x0 + bw - r}Q${x0 + bw},${yt} ${x0 + bw},${yt + r}V${yb}Z"/>`;
     }
     svg += `<rect class="hit" data-i="${i}" x="${mL + ancho * i}" y="${mT}" width="${ancho}" height="${H - mT - mB}" fill="transparent"/>`;
     if (i % cadaN === 0) svg += `<text class="eje" x="${cx}" y="${H - 6}" text-anchor="middle">${esc(d.eje || nombre(d))}</text>`;
