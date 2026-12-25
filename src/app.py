@@ -462,6 +462,35 @@ def venta_coincide(q: str, v: dict) -> bool:
     return False
 
 
+def limpiar_ubicacion(texto) -> str:
+    """«b 2» → «B2» · «#1 a1» → «#1-A1». Vacío si no hay. ValueError si no tiene el formato."""
+    ubic = re.sub(r"\s+", "", str(texto or "")).upper()
+    if not ubic:
+        return ""
+    # mesa: «B2» · vitrina: «#1-A1» (vitrina 1, columna A, piso 1)
+    m = re.fullmatch(r"(?:#?(\d{1,3})-?)?([A-Z]{1,2}\d{1,3})", ubic)
+    if not m or (m.group(1) and int(m.group(1)) == 0):
+        raise ValueError("Ubicación: letra de la columna + número del piso (ej.: B2). En vitrina: #1-A1")
+    return (f"#{int(m.group(1))}-" if m.group(1) else "") + m.group(2)
+
+
+def foto_jpeg(dato) -> bytes | None:
+    """Foto que llega de la pantalla (data URL / base64) o en bytes → bytes JPEG. None si no hay. ValueError si no es JPEG."""
+    if not dato:
+        return None
+    if isinstance(dato, (bytes, bytearray)):
+        datos = bytes(dato)
+    else:
+        import base64
+        try:
+            datos = base64.b64decode(str(dato).split(",")[-1], validate=False)
+        except ValueError:
+            raise ValueError("La foto no se pudo leer")
+    if not datos.startswith(b"\xff\xd8"):
+        raise ValueError("La foto debe ser JPEG")
+    return datos
+
+
 def nombre_completo(tipo: str, refs: list) -> str:
     return f"{tipo} · {', '.join(refs)}" if refs else tipo
 
@@ -820,13 +849,10 @@ class Api:
         refs = p.get("refs")
         if isinstance(refs, str):
             refs = [r for r in refs.split(",")]
-        ubic = re.sub(r"\s+", "", str(p.get("ubicacion") or "")).upper()
-        if ubic:
-            # mesa: «B2» · vitrina: «#1-A1» (vitrina 1, columna A, piso 1)
-            m = re.fullmatch(r"(?:#?(\d{1,3})-?)?([A-Z]{1,2}\d{1,3})", ubic)
-            if not m or (m.group(1) and int(m.group(1)) == 0):
-                return {"ok": False, "error": "Ubicación: letra de la columna + número del piso (ej.: B2). En vitrina: #1-A1"}
-            ubic = (f"#{int(m.group(1))}-" if m.group(1) else "") + m.group(2)
+        try:
+            ubic = limpiar_ubicacion(p.get("ubicacion"))
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
         # al crear desde la PC el stock es obligatorio (el celular crea productos rápidos sin stock)
         if not p.get("id") and "stock" in p:
             try:
@@ -2132,6 +2158,11 @@ class Api:
                 vendidos = (vend.get(rp["id"]) or {}).get("pendientes") or 0
                 if disponible + vendidos <= 0:
                     return {"ok": False, "error": f"«{nom}» no tiene ventas: escribe cuántas unidades hay"}
+                try:
+                    ubic = limpiar_ubicacion(it.get("ubicacion"))
+                    foto = foto_jpeg(it.get("foto"))
+                except ValueError as e:
+                    return {"ok": False, "error": f"«{nom}»: {e}"}
                 destino = int(it.get("principal_id") or 0)
                 if destino:
                     if not con.execute("SELECT 1 FROM productos WHERE id=? AND activo=1", (destino,)).fetchone():
@@ -2152,26 +2183,45 @@ class Api:
                     if clave in claves:
                         return {"ok": False, "error": f"Dos productos quedarían iguales («{tipo}»): cambia las referencias o súmalos al mismo"}
                     claves.add(clave)
-                plan.append((rp, costo, disponible, vendidos, destino, tipo, refs, precio))
-        self._respaldar("antes-de-extraer")
+                plan.append((rp, costo, disponible, vendidos, destino, tipo, refs, precio, ubic, foto))
+        respaldo = self._respaldar("antes-de-extraer")
+        if not respaldo:
+            return {"ok": False, "error": "No se pudo guardar la copia de seguridad (¿disco lleno?). Por seguridad no se pasó nada."}
         enlazados, creados, sumados = {}, 0, 0
-        log = {"creados": [], "entradas": [], "costos_previos": {}, "rapidos": [], "ventas": [], "archivos": [], "entrada_max": self._entrada_max()}
+        log = {"creados": [], "entradas": [], "costos_previos": {}, "ubic_previas": {}, "rapidos": [], "ventas": [],
+               "archivos": [], "entrada_max": self._entrada_max()}
+        with conectar() as con:   # para que deshacer borre también los tipos y referencias que nacieron aquí
+            log["tipo_max"] = con.execute("SELECT COALESCE(MAX(id), 0) FROM tipos").fetchone()[0]
+            log["ref_max"] = con.execute("SELECT COALESCE(MAX(id), 0) FROM referencias").fetchone()[0]
         error = None
+        res = {"importadas": 0, "omitidas": []}
         try:
-            for rp, costo, disponible, vendidos, destino, tipo, refs, precio in plan:
+            for rp, costo, disponible, vendidos, destino, tipo, refs, precio, ubic, foto in plan:
                 if destino:
                     pid = destino
                     with conectar() as con:
-                        log["costos_previos"][str(pid)] = con.execute("SELECT costo FROM productos WHERE id=?", (pid,)).fetchone()[0]
+                        previo = con.execute("SELECT costo, ubicacion FROM productos WHERE id=?", (pid,)).fetchone()
+                        log["costos_previos"][str(pid)] = previo["costo"]
+                        if ubic and not previo["ubicacion"]:   # al sumar: solo se pone si no tenía ubicación
+                            log["ubic_previas"][str(pid)] = previo["ubicacion"] or ""
+                            con.execute("UPDATE productos SET ubicacion=? WHERE id=?", (ubic, pid))
                     sumados += 1
                 else:
-                    r = self.guardar_producto({"tipo": tipo, "refs": refs, "costo": costo, "precio": precio, "stock_min": 0})
+                    r = self.guardar_producto({"tipo": tipo, "refs": refs, "costo": costo, "precio": precio, "stock_min": 0,
+                                               "ubicacion": ubic})
                     if not r["ok"]:
                         error = f"«{rp['nombre']}»: {r['error']}"
                         break
                     pid = r["id"]
                     log["creados"].append(pid)
                     creados += 1
+                    if foto:
+                        nombre = f"{pid}_{uuid.uuid4().hex[:8]}.jpg"
+                        FOTOS_DIR.mkdir(parents=True, exist_ok=True)
+                        (FOTOS_DIR / nombre).write_bytes(foto)
+                        log["archivos"].append(nombre)
+                        with conectar() as con:
+                            con.execute("UPDATE productos SET foto=? WHERE id=?", (nombre, pid))
                 nota = "Desde Rápido" + (f" · {vendidos} ya vendido{'s' if vendidos != 1 else ''} allí" if vendidos else "")
                 with conectar() as con:
                     log["entradas"].append(self._entrada(con, pid, disponible + vendidos, costo, nota, fecha=rp["creado"]))
@@ -2181,8 +2231,7 @@ class Api:
                 log["rapidos"].append(rp["id"])
                 enlazados[rp["id"]] = pid
             # sus ventas pasan solas (las que ya tienen todos sus productos en el inventario principal)
-            res = {"importadas": 0, "omitidas": []}
-            if enlazados:
+            if enlazados and not error:
                 with conectar_rapido() as rc:
                     ids = [r[0] for r in rc.execute(
                         f"""SELECT DISTINCT v.id FROM ventas v JOIN venta_items i ON i.venta_id = v.id
@@ -2190,16 +2239,18 @@ class Api:
                               AND i.producto_id IN ({",".join("?" * len(enlazados))}) ORDER BY v.fecha, v.id""", list(enlazados))]
                 if ids:
                     res = self._pasar_ventas(ids, log)
-        finally:
-            if log["rapidos"] or log["ventas"]:
-                partes = [f"{creados} nuevo{'s' if creados != 1 else ''}" if creados else "",
-                          f"{sumados} sumado{'s' if sumados != 1 else ''}" if sumados else "",
-                          f"{len(log['ventas'])} venta{'s' if len(log['ventas']) != 1 else ''}" if log["ventas"] else ""]
-                self._anotar_extraccion("productos", " · ".join(x for x in partes if x), log)
+        except Exception as e:   # cualquier falla a la mitad (disco, base bloqueada…): todo vuelve a como estaba
+            error = f"Falló a la mitad ({e.__class__.__name__}: {e})"
         if error:
-            return {"ok": False, "error": error, "parcial": True}
+            return self._volver_atras(respaldo, log, error)
+        if log["rapidos"] or log["ventas"]:
+            partes = [f"{creados} nuevo{'s' if creados != 1 else ''}" if creados else "",
+                      f"{sumados} sumado{'s' if sumados != 1 else ''}" if sumados else "",
+                      f"{len(log['ventas'])} venta{'s' if len(log['ventas']) != 1 else ''}" if log["ventas"] else ""]
+            self._anotar_extraccion("productos", " · ".join(x for x in partes if x), log)
+        self.cambios += 1
         return {"ok": True, "creados": creados, "sumados": sumados, "ventas": res["importadas"],
-                "ventas_pendientes": len(res["omitidas"]), "ids": list(enlazados.values())}
+                "ventas_pendientes": len(res["omitidas"]), "omitidas": res["omitidas"], "ids": list(enlazados.values())}
 
     # ---------- unificar: un producto de Rápido que resulta ser uno del inventario
     @staticmethod
@@ -2237,7 +2288,9 @@ class Api:
             return {"ok": False, "error": "Esos productos de Rápido ya no se pueden unir a este"}
         with conectar() as con:
             costo = con.execute("SELECT costo FROM productos WHERE id=?", (pid,)).fetchone()["costo"]
-        self._respaldar("antes-de-unificar")
+        respaldo = self._respaldar("antes-de-unificar")
+        if not respaldo:
+            return {"ok": False, "error": "No se pudo guardar la copia de seguridad (¿disco lleno?). Por seguridad no se unió nada."}
         log = {"creados": [], "entradas": [], "costos_previos": {str(pid): costo}, "rapidos": [], "ventas": [], "archivos": [], "entrada_max": self._entrada_max()}
         res = {"importadas": 0, "omitidas": []}
         try:
@@ -2261,11 +2314,12 @@ class Api:
                           AND i.producto_id IN ({",".join("?" * len(log["rapidos"]))}) ORDER BY v.fecha, v.id""", log["rapidos"])]
             if vids:
                 res = self._pasar_ventas(vids, log)
-        finally:
-            if log["rapidos"]:
-                n = len(log["rapidos"])
-                self._anotar_extraccion("productos", f"{n} unificado{'s' if n != 1 else ''}" +
-                                        (f" · {len(log['ventas'])} venta{'s' if len(log['ventas']) != 1 else ''}" if log["ventas"] else ""), log)
+        except Exception as e:
+            return self._volver_atras(respaldo, log, f"Falló a la mitad ({e.__class__.__name__}: {e})")
+        if log["rapidos"]:
+            n = len(log["rapidos"])
+            self._anotar_extraccion("productos", f"{n} unificado{'s' if n != 1 else ''}" +
+                                    (f" · {len(log['ventas'])} venta{'s' if len(log['ventas']) != 1 else ''}" if log["ventas"] else ""), log)
         return {"ok": True, "unificados": len(log["rapidos"]), "ventas": res["importadas"], "omitidas": res["omitidas"]}
 
     def _revisar_venta_rapida(self, rc, con, v):
@@ -2303,14 +2357,17 @@ class Api:
         """Pasa ventas rápidas al principal con su fecha original (y su comprobante); descuentan stock y quedan en reportes."""
         if not ids:
             return {"ok": False, "error": "Elige al menos una venta"}
-        self._respaldar("antes-de-extraer-ventas")
+        respaldo = self._respaldar("antes-de-extraer-ventas")
+        if not respaldo:
+            return {"ok": False, "error": "No se pudo guardar la copia de seguridad (¿disco lleno?). Por seguridad no se pasó nada."}
         log = {"creados": [], "entradas": [], "costos_previos": {}, "rapidos": [], "ventas": [], "archivos": [], "entrada_max": self._entrada_max()}
         try:
             res = self._pasar_ventas(ids, log)
-        finally:
-            if log["ventas"]:
-                n = len(log["ventas"])
-                self._anotar_extraccion("ventas", f"{n} venta{'s' if n != 1 else ''}", log)
+        except Exception as e:
+            return self._volver_atras(respaldo, log, f"Falló a la mitad ({e.__class__.__name__}: {e})")
+        if log["ventas"]:
+            n = len(log["ventas"])
+            self._anotar_extraccion("ventas", f"{n} venta{'s' if n != 1 else ''}", log)
         return res
 
     def _pasar_ventas(self, ids, log):
@@ -2376,6 +2433,28 @@ class Api:
         except OSError:
             return None   # sin espacio o sin permiso: no impedir el trabajo
 
+    def _volver_atras(self, respaldo, log, error):
+        """Algo falló a la mitad: las dos bases vuelven a la copia hecha justo antes y se borran las fotos nuevas."""
+        try:
+            for destino, nombre in ((conectar, "inventario.db"), (conectar_rapido, "rapido.db")):
+                copia = sqlite3.connect(respaldo / nombre)
+                viva = destino()
+                with viva:
+                    copia.backup(viva)
+                viva.close()
+                copia.close()
+            for f in log.get("archivos", []):
+                (FOTOS_DIR / f).unlink(missing_ok=True)
+            restaurado = True
+        except Exception:
+            restaurado = False
+        self.cambios += 1
+        self.cambios_ventas += 1
+        if restaurado:
+            return {"ok": False, "error": f"{error}. No se cambió nada: todo quedó como estaba.", "restaurado": True}
+        return {"ok": False, "parcial": True,
+                "error": f"{error}. Quedó a medias: usa «Deshacer» o la copia de seguridad en datos/respaldos/{respaldo.name}"}
+
     @staticmethod
     def _entrada_max():
         with conectar() as con:
@@ -2440,12 +2519,17 @@ class Api:
                     con.execute("DELETE FROM entradas WHERE id=?", (eid,))
             for pid, costo in log["costos_previos"].items():
                 con.execute("UPDATE productos SET costo=? WHERE id=?", (costo, int(pid)))
+            for pid, ubic in log.get("ubic_previas", {}).items():
+                con.execute("UPDATE productos SET ubicacion=? WHERE id=?", (ubic, int(pid)))
             for pid in log["creados"]:
                 foto = con.execute("SELECT foto FROM productos WHERE id=?", (pid,)).fetchone()
                 con.execute("DELETE FROM producto_refs WHERE producto_id=?", (pid,))
                 con.execute("DELETE FROM productos WHERE id=?", (pid,))
                 if foto and foto["foto"]:
                     (FOTOS_DIR / foto["foto"]).unlink(missing_ok=True)
+            if "tipo_max" in log:
+                con.execute("DELETE FROM tipos WHERE id > ? AND id NOT IN (SELECT tipo_id FROM productos WHERE tipo_id IS NOT NULL)", (log["tipo_max"],))
+                con.execute("DELETE FROM referencias WHERE id > ? AND id NOT IN (SELECT referencia_id FROM producto_refs)", (log["ref_max"],))
         for f in log["archivos"]:
             (FOTOS_DIR / f).unlink(missing_ok=True)
         with conectar_rapido() as rc:
@@ -2495,9 +2579,12 @@ class Api:
     def rapido_descontar_pendientes(self, ids: list = None):
         """Descuenta del inventario lo vendido en Rápido que aún no se descontó. Cada línea se descuenta una sola vez
         (queda marcada). Si no alcanza el stock de un producto, ese no se toca: hay que contarlo y corregirlo."""
-        self._respaldar("antes-de-descontar")
+        respaldo = self._respaldar("antes-de-descontar")
+        if not respaldo:
+            return {"ok": False, "error": "No se pudo guardar la copia de seguridad (¿disco lleno?). Por seguridad no se descontó nada."}
         log = {"items": [], "productos": {}}
         omitidos = []
+        # una sola transacción en cada base: si algo falla, `with` deshace lo que iba
         with conectar_rapido() as rc, conectar() as con:
             prods, _ = self._por_descontar(rc, con)
             elegir = {int(x) for x in ids} if ids else None

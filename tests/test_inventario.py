@@ -1167,3 +1167,146 @@ class TestReferenciasEnVender(Base):
         b = self.producto("Vidrio", ["A15", "A16"], stock=3)
         pri = self.api.rapido_productos("vidrio a16")["principal"]
         self.assertEqual(pri[0]["refs_todas"], ["A15", "A16"])
+
+
+# ------------------------------------------------------------------ pasar un día grande de Rápido al inventario
+class TestPasarDiaGrande(Base):
+    """Un día de 30+ ventas (≈ $1.500.000): productos nuevos sin stock, algunos que ya existen con poco stock,
+    con ubicación y foto. Si algo falla a la mitad, nada cambia."""
+
+    NOMBRES = ["Popsocket gato", "Estuche magsafe 15", "Audífonos bluetooth", "Correa reloj", "Soporte carro",
+               "Cargador inalambrico", "Lápiz táctil", "Memoria 64GB", "Cable lightning", "Funda tablet",
+               "Anillo soporte", "Mini parlante", "Hidrogel", "Power bank 10000", "Adaptador OTG",
+               "Kit limpieza", "vidrio antiespia a15"]
+
+    def armar_dia(self):
+        with self.en_fecha("2026-12-01T09:00:00"):
+            self.existente = self.producto("Vidrio antiespía", ("A15",), costo=4000, precio=20000, stock=2, ubicacion="A1")
+            self.otro = self.producto("Cargador 20W", (), costo=9000, precio=30000, stock=1)
+        with self.en_fecha("2026-12-20T08:00:00"):
+            self.rids = [self.api.rapido_guardar_producto({"nombre": n, "precio": 40000 + 5000 * (k % 5)})["id"]
+                         for k, n in enumerate(self.NOMBRES)]
+        self.total = 0
+        for k in range(32):
+            rid = self.rids[k % len(self.rids)]
+            items = [{"origen": "rapido", "id": rid, "precio": 45000, "cantidad": 1 + (k % 3 == 0)}]
+            if k == 4:
+                items.append({"origen": "principal", "id": self.otro, "precio": 30000})
+            with self.en_fecha(f"2026-12-20T{9 + k // 3:02d}:{(k % 3) * 20:02d}:00"):
+                r = self.api.rapido_registrar_venta(items, "Efectivo" if k % 2 else "Nequi", 5000 if k % 8 == 0 else 0, fecha="2026-12-20")
+            self.assertTrue(r["ok"], r)
+            self.total += r["total"]
+        self.assertGreaterEqual(self.total, 1_500_000)
+
+    def lista(self):
+        dia = next(d for d in self.api.rapido_registro("mes", "2026-12-20")["dias"] if d["fecha"] == "2026-12-20")
+        prods = self.api.extraccion_productos(dia["por_pasar"]["desde"], dia["por_pasar"]["hasta"])["productos"]
+        self.assertEqual(len(prods), len(self.NOMBRES))
+        out = []
+        for j, p in enumerate(prods):
+            it = {"id": p["id"], "costo": 15000, "disponible": 2 if j % 5 == 0 else 0, "ubicacion": f"b{j % 9 + 1}"}
+            if p["sugerido"]:
+                it["principal_id"] = p["sugerido"]
+            else:
+                it.update(tipo=p["tipo"], refs=p["refs"], precio=p["precio"], foto="data:image/jpeg;base64,/9j/4AAQSkZJRgAB")
+            out.append(it)
+        return out
+
+    def volcado(self):
+        out = {}
+        for c, n in ((app.conectar, "inv"), (app.conectar_rapido, "rap")):
+            with c() as con:
+                for (t,) in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
+                    out[f"{n}.{t}"] = [tuple(r) for r in con.execute(f"SELECT * FROM {t} ORDER BY rowid")]
+        out["fotos"] = sorted(p.name for p in app.FOTOS_DIR.glob("*")) if app.FOTOS_DIR.exists() else []
+        return out
+
+    def test_pasa_todo_cuadrado_con_ubicacion_y_foto(self):
+        self.armar_dia()
+        lista = self.lista()
+        self.assertEqual(sum(1 for x in lista if x.get("principal_id")), 1, "el vidrio A15 se suma al que ya existe")
+        r = self.api.extraer_productos(lista)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((r["creados"], r["sumados"], r["ventas"], r["ventas_pendientes"]), (16, 1, 32, 0))
+        with app.conectar() as con:
+            n, total = con.execute("SELECT COUNT(*), SUM(total) FROM ventas WHERE anulada=0").fetchone()
+            self.assertEqual((n, total), (32, self.total), "todas las ventas, con su plata exacta")
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM productos WHERE stock < 0").fetchone()[0], 0)
+        self.assertEqual(self.api.pendientes_rapido(), {"productos": 0, "ventas": 0})
+        enlace = {p["id"]: p["principal_id"] for p in self.api.rapido_productos("", False)["rapidos"]}
+        for it in lista:
+            p = self.prod(enlace[it["id"]])
+            if it.get("principal_id"):
+                self.assertEqual((p["stock"], p["ubicacion"]), (2 + it["disponible"], "A1"),
+                                 "al sumar: su stock + lo que queda; conserva su ubicación")
+            else:
+                self.assertEqual(p["stock"], it["disponible"], p["nombre_completo"])
+                self.assertEqual(p["ubicacion"], it["ubicacion"].upper())
+                self.assertTrue(p["foto"] and (app.FOTOS_DIR / p["foto"]).is_file())
+        self.assertEqual(self.prod(self.otro)["stock"], 0, "el del inventario vendido en Rápido no se descuenta dos veces")
+        self.assertTrue(list((app.DATA_DIR / "respaldos").glob("*antes-de-extraer/inventario.db")), "queda copia de seguridad")
+
+    def test_si_falla_a_la_mitad_no_cambia_nada(self):
+        self.armar_dia()
+        lista = self.lista()
+        antes = self.volcado()
+        original, n = app.Api._entrada, {"k": 0}
+        def falla(api, *a, **k):
+            n["k"] += 1
+            if n["k"] == 9:
+                raise OSError("disco lleno")
+            return original(api, *a, **k)
+        with mock.patch.object(app.Api, "_entrada", falla):
+            r = self.api.extraer_productos(lista)
+        self.assertFalse(r["ok"])
+        self.assertTrue(r.get("restaurado"), r)
+        self.assertIn("No se cambió nada", r["error"])
+        self.assertEqual(self.volcado(), antes, "inventario, Rápido y fotos quedan exactamente como estaban")
+        self.assertTrue(self.api.extraer_productos(lista)["ok"], "y luego se puede pasar normal")
+
+    def test_falla_al_pasar_las_ventas_tambien_vuelve_atras(self):
+        self.armar_dia()
+        lista = self.lista()
+        antes = self.volcado()
+        with mock.patch.object(app.Api, "_revisar_venta_rapida", side_effect=sqlite3_error()):
+            r = self.api.extraer_productos(lista)
+        self.assertTrue(r.get("restaurado"), r)
+        self.assertEqual(self.volcado(), antes)
+
+    def test_ubicacion_o_foto_mal_no_pasa_nada(self):
+        self.armar_dia()
+        lista = self.lista()
+        antes = self.volcado()
+        lista[-1]["ubicacion"] = "zz"
+        r = self.api.extraer_productos(lista)
+        self.assertIn("Ubicación", r["error"])
+        lista[-1]["ubicacion"] = "B2"
+        nuevo = next(x for x in lista if not x.get("principal_id"))
+        nuevo["foto"] = "data:image/png;base64,iVBORw0KGgo="
+        self.assertIn("JPEG", self.api.extraer_productos(lista)["error"])
+        self.assertEqual(self.volcado(), antes, "valida todo antes de tocar nada")
+
+    def test_sin_copia_de_seguridad_no_se_pasa(self):
+        self.armar_dia()
+        antes = self.volcado()
+        with mock.patch.object(app.Api, "_respaldar", return_value=None):
+            r = self.api.extraer_productos(self.lista())
+        self.assertIn("copia de seguridad", r["error"])
+        self.assertEqual(self.volcado(), antes)
+
+    def test_deshacer_deja_el_inventario_como_antes(self):
+        self.armar_dia()
+        antes = self.volcado()
+        self.assertTrue(self.api.extraer_productos(self.lista())["ok"])
+        self.assertTrue(self.api.deshacer_extraccion()["ok"])
+        despues = self.volcado()
+        sin_fecha = lambda filas: [f[:11] + f[12:] for f in filas]   # «actualizado» cambia, el resto no
+        self.assertEqual(sin_fecha(despues["inv.productos"]), sin_fecha(antes["inv.productos"]))
+        for t in ("inv.ventas", "inv.venta_items", "inv.entradas", "inv.tipos", "inv.referencias", "inv.producto_refs", "fotos"):
+            self.assertEqual(despues[t], antes[t], t)
+        self.assertEqual(self.api.pendientes_rapido()["ventas"], 32, "todo vuelve a quedar por pasar en Rápido")
+
+
+def sqlite3_error():
+    import sqlite3
+    return sqlite3.OperationalError("database is locked")

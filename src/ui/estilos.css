@@ -471,6 +471,10 @@ dialog.grande { width: min(980px, 94vw); max-height: 90vh; }
 .ext-campos .meta { margin: 3px 0 0; }
 input.falta, select.falta { border-color: var(--peligro); box-shadow: 0 0 0 2px color-mix(in srgb, var(--peligro) 25%, transparent); }
 .ext-resumen { font-size: 13px; margin: 2px 0 0; }
+.ext-foto .boton-foto { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px dashed var(--borde); border-radius: 8px; cursor: pointer; font-size: 13px; min-height: 38px; }
+.ext-foto .boton-foto:hover { border-color: var(--primario); }
+.ext-foto .boton-foto img { width: 30px; height: 30px; object-fit: cover; border-radius: 6px; }
+.ext-foto .link { font-size: 12px; margin-top: 2px; }
 .ext-resumen .mal { color: var(--peligro); }
 .extv-item { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--borde); border-radius: 10px; padding: 10px 14px; cursor: pointer; }
 .extv-item input { width: auto; margin-top: 3px; }

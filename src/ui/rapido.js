@@ -646,7 +646,7 @@ async function pintarExtraerProductos() {
     if (p.extraido) return `<div class="ext-item hecho"><div class="ext-cab"><span class="chk-vacio"></span><b>${esc(p.nombre)}</b>
       <span class="meta">${dinero(p.precio)} · registrado ${fechaCorta(p.creado)}</span>
       <span class="chip ok">Ya en inventario: ${esc(p.principal || "")}</span></div></div>`;
-    const v = R.ext[p.id] ||= { marcado: !R.extSolo || R.extSolo.has(p.id), destino: p.sugerido ? String(p.sugerido) : "", tipo: p.tipo || p.nombre, refs: (p.refs || []).join(", "), precio: p.precio, costo: p.costo || "", disp: "" };
+    const v = R.ext[p.id] ||= { marcado: !R.extSolo || R.extSolo.has(p.id), destino: p.sugerido ? String(p.sugerido) : "", tipo: p.tipo || p.nombre, refs: (p.refs || []).join(", "), precio: p.precio, costo: p.costo || "", disp: "", ubic: "", foto: "" };
     return `<div class="ext-item ${v.marcado ? "" : "apagado"}" data-id="${p.id}">
       <label class="ext-cab"><input type="checkbox" class="ext-chk" ${v.marcado ? "checked" : ""}>
         <b>${esc(p.nombre)}</b><span class="meta">${dinero(p.precio)} · registrado ${fechaCorta(p.creado)}${p.activo ? "" : " · quitado de Rápido, pero tiene ventas por pasar"}</span>
@@ -659,6 +659,12 @@ async function pintarExtraerProductos() {
         <div class="campo solo-nuevo" ${v.destino ? "hidden" : ""}><label>Precio de venta</label><input data-k="precio" type="number" min="1" step="any" value="${esc(v.precio)}"></div>
         <div class="campo"><label>Precio del proveedor *</label><input data-k="costo" type="number" min="1" step="any" value="${esc(v.costo)}" placeholder="Costo por unidad"></div>
         <div class="campo"><label>Cantidad disponible hoy *</label><input data-k="disp" type="number" min="0" step="1" value="${esc(v.disp)}" placeholder="Lo que queda"></div>
+        <div class="campo"><label>Ubicación</label><input data-k="ubic" class="mayus" maxlength="8" value="${esc(v.ubic)}" placeholder="Ej.: B2 o #1-A1" autocomplete="off">
+          <div class="meta solo-suma" ${v.destino ? "" : "hidden"}>Solo se usa si ese producto aún no tiene ubicación</div></div>
+        <div class="campo solo-nuevo ext-foto" ${v.destino ? "hidden" : ""}><label>Foto</label>
+          <label class="boton-foto">${v.foto ? `<img src="${v.foto}" alt="">` : ico("camera")}<span>${v.foto ? "Cambiar" : "Elegir foto"}</span>
+            <input type="file" accept="image/*" data-foto hidden></label>
+          ${v.foto ? '<button type="button" class="link peligro" data-quitar-foto>Quitar</button>' : ""}</div>
       </div>
       <p class="ext-resumen" data-res="${p.id}"></p>
     </div>`;
@@ -711,20 +717,25 @@ async function confirmarExtraerProductos() {
   }
   const lista = elegidos.map((p) => {
     const v = R.ext[p.id];
-    return v.destino ? { id: p.id, principal_id: +v.destino, costo: numero(v.costo), disponible: +v.disp }
+    return v.destino ? { id: p.id, principal_id: +v.destino, costo: numero(v.costo), disponible: +v.disp, ubicacion: v.ubic.trim() }
       : { id: p.id, tipo: v.tipo.trim(), refs: v.refs.split(",").map((x) => x.trim()).filter(Boolean),
-          precio: numero(v.precio) || p.precio, costo: numero(v.costo), disponible: +v.disp };
+          precio: numero(v.precio) || p.precio, costo: numero(v.costo), disponible: +v.disp, ubicacion: v.ubic.trim(), foto: v.foto || "" };
   });
   if (!R.revisando) return mostrarRevision(elegidos, lista);
   $("#ext-ok").disabled = true;
   const r = await api.extraer_productos(lista);
   $("#ext-ok").disabled = false;
-  if (!r.ok) { $("#ext-error").textContent = r.error; if (r.parcial) pintarExtraerProductos(); return; }
+  if (!r.ok) {
+    $("#ext-error").textContent = r.error;
+    if (r.restaurado || r.parcial) { revisarExtraer(false); await pintarExtraerProductos(); await pintarUltima("#ext-ultima"); await cargarListas(); refrescar(); }
+    return;
+  }
   elegidos.forEach((p) => delete R.ext[p.id]);
   $("#modal-extraer").close();
   const partes = [r.creados && pl(r.creados, "producto nuevo", "productos nuevos"), r.sumados && `${pl(r.sumados, "sumado", "sumados")} a existentes`,
     r.ventas && `${pl(r.ventas, "venta pasada", "ventas pasadas")} a Ventas`].filter(Boolean);
-  aviso(`Listo: ${partes.join(" · ")}${r.ventas_pendientes ? ` · ${pl(r.ventas_pendientes, "venta espera", "ventas esperan")} otros productos` : ""}`);
+  aviso(`Listo: ${partes.join(" · ")}${r.ventas_pendientes ? ` · ${pl(r.ventas_pendientes, "venta quedó", "ventas quedaron")} por pasar: ${
+    r.omitidas.map((o) => `#${o.id} (${o.motivo})`).join(" · ")}` : ""}`, !!r.ventas_pendientes);
   await cargarListas();
   refrescar();
 }
@@ -743,8 +754,10 @@ function mostrarRevision(elegidos, lista) {
     alertas += avisos.filter((a) => !a.startsWith("Se suma")).length;
     unidades += entran; inversion += entran * it.costo; ventas += p.ventas_pendientes;
     const nombreFinal = destino ? destino.nombre_completo : nombreConRefs(it.tipo, it.refs);
+    const extras = [it.ubicacion && !(destino && destino.ubicacion) ? `${ico("map-pin")} ${esc(it.ubicacion.toUpperCase())}` : "",
+      it.foto ? `${ico("camera")} con foto` : ""].filter(Boolean).join(" · ");
     return `<tr class="${avisos.some((a) => !a.startsWith("Se suma")) ? "alerta" : ""}">
-      <td><b>${esc(p.nombre)}</b><div class="meta">${destino ? "Se suma a" : "Nuevo"}: ${esc(nombreFinal)}</div>
+      <td><b>${esc(p.nombre)}</b><div class="meta">${destino ? "Se suma a" : "Nuevo"}: ${esc(nombreFinal)}${extras ? ` · ${extras}` : ""}</div>
         ${avisos.map((a) => `<div class="${a.startsWith("Se suma") ? "meta" : "aviso-ext"}">${esc(a)}</div>`).join("")}</td>
       <td class="n">${dinero(it.costo)}</td><td class="n">${dinero(precio)}</td>
       <td class="n"><span class="${claseMargen(margen)}">${pct(margen)}</span></td>
@@ -983,9 +996,24 @@ function enlazarRapido() {
     if (!k) return;
     v[k] = e.target.value;
     e.target.classList.remove("falta");
-    if (k === "destino") item.querySelectorAll(".solo-nuevo").forEach((c) => (c.hidden = !!v.destino));
+    if (k === "destino") {
+      item.querySelectorAll(".solo-nuevo").forEach((c) => (c.hidden = !!v.destino));
+      item.querySelectorAll(".solo-suma").forEach((c) => (c.hidden = !v.destino));
+    }
     if (!v.marcado) { v.marcado = true; item.querySelector(".ext-chk").checked = true; item.classList.remove("apagado"); contarExtraer(); }
     resumenExtraer(id);
+  });
+  // foto de un producto nuevo: se elige del computador, se achica y viaja al pasar
+  $("#ext-lista").addEventListener("change", async (e) => {
+    if (!e.target.matches("[data-foto]") || !e.target.files[0]) return;
+    const item = e.target.closest(".ext-item[data-id]"), v = R.ext[+item.dataset.id];
+    try { v.foto = await comprimirFoto(e.target.files[0], 1200); } catch (err) { return aviso(err.message, true); }
+    pintarExtraerProductos();
+  });
+  $("#ext-lista").addEventListener("click", (e) => {
+    if (!e.target.closest("[data-quitar-foto]")) return;
+    R.ext[+e.target.closest(".ext-item[data-id]").dataset.id].foto = "";
+    pintarExtraerProductos();
   });
   $("#ext-marcar").addEventListener("change", (e) => { (R.extLista || []).forEach((p) => { if (R.ext[p.id]) R.ext[p.id].marcado = e.target.checked; }); pintarExtraerProductos(); });
   $("#ext-ok").onclick = confirmarExtraerProductos;
