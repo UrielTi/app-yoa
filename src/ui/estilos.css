@@ -968,15 +968,15 @@ dialog.dia-nuevo h2 { color: var(--aviso); }
 /* ---------- menú */
 .nav { width: 232px; padding: 16px 10px; gap: 3px; transition: width .32s var(--curva), padding .32s var(--curva); overflow: hidden; }
 .marca { display: flex; align-items: center; gap: 10px; padding: 2px 6px 16px; position: relative; }
-.logo { position: relative; width: 38px; height: 38px; flex: none; border-radius: 11px; overflow: hidden;
-  box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--acento) 70%, transparent); transition: transform .45s var(--resorte), box-shadow .3s; }
-.logo svg { width: 100%; height: 100%; display: block; }
-.logo::after { content: ""; position: absolute; inset: 0; background: linear-gradient(115deg, transparent 30%, rgba(255,255,255,.55) 50%, transparent 70%); transform: translateX(-120%); }
-.marca:hover .logo { transform: rotate(-8deg) scale(1.07); box-shadow: 0 10px 24px -6px color-mix(in srgb, var(--acento) 85%, transparent); }
+.logo { position: relative; width: 44px; height: 44px; flex: none; border-radius: 50%; overflow: hidden;
+  filter: drop-shadow(0 6px 10px rgba(0,0,0,.35)); transition: transform .5s var(--resorte), filter .3s; }
+.logo img { width: 100%; height: 100%; display: block; }
+.logo::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: linear-gradient(115deg, transparent 30%, rgba(255,255,255,.45) 50%, transparent 70%); transform: translateX(-120%); }
+.marca:hover .logo { transform: rotate(-12deg) scale(1.08); filter: drop-shadow(0 8px 14px rgba(0,0,0,.45)); }
 .marca:hover .logo::after { transform: translateX(120%); transition: transform .8s ease; }
-.marca:hover .logo-rayo { animation: rayo .9s ease; }
-@keyframes rayo { 0%, 100% { opacity: 1; } 20% { opacity: .25; } 35% { opacity: 1; } 50% { opacity: .5; } }
-.logo.grande { width: 64px; height: 64px; border-radius: 18px; }
+.logo.grande { width: 72px; height: 72px; }
+.logo.grande img { animation: medalla 1s var(--resorte) both; }
+@keyframes medalla { from { transform: rotateY(90deg) scale(.8); } to { transform: none; } }
 .marca-txt { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; white-space: nowrap; transition: opacity .2s; }
 .marca-txt b { font-size: 16px; letter-spacing: -.01em; background: linear-gradient(90deg, var(--texto), color-mix(in srgb, var(--acento) 70%, var(--texto))); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .marca-txt small { font-size: 11px; color: var(--texto-2); }

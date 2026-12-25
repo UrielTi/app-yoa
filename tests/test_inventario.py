@@ -1130,6 +1130,38 @@ class TestTiposConVender(Base):
         self.assertEqual(next(t for t in m["tipos"] if t["tipo"] == "Vidrio")["unidades"], 3)
 
 
+class TestIconoSCMoviltec(unittest.TestCase):
+    """El ícono 3D de SC Móvil Tec: .exe, pestaña, menú y celular."""
+
+    UI = Path(__file__).resolve().parent.parent / "src" / "ui"
+
+    def test_archivos_del_icono(self):
+        ico = (self.UI / "icono.ico").read_bytes()
+        self.assertEqual(ico[:4], b"\x00\x00\x01\x00")          # .ico de verdad (el .exe lo usa)
+        self.assertGreaterEqual(int.from_bytes(ico[4:6], "little"), 4)  # varios tamaños
+        for f in ("logo.png", "icono.png", "icono-180.png"):
+            self.assertEqual((self.UI / f).read_bytes()[:8], b"\x89PNG\r\n\x1a\n", f)
+        html = (self.UI / "index.html").read_text(encoding="utf-8")
+        self.assertIn('href="icono.ico"', html)
+        self.assertIn('<img src="logo.png"', html)
+
+    def test_el_celular_recibe_el_icono_y_nada_mas(self):
+        import urllib.request, urllib.error
+        import servidor
+        with tempfile.TemporaryDirectory() as d:
+            puerto = servidor.iniciar(None, Path(d), self.UI / "movil.html", "tok", 18765)
+            base = f"http://127.0.0.1:{puerto}"
+            for ruta, tipo in (("/icono.ico", "image/x-icon"), ("/icono-180.png", "image/png")):
+                with urllib.request.urlopen(base + ruta, timeout=5) as r:
+                    self.assertEqual(r.headers["Content-Type"], tipo)
+                    self.assertEqual(r.read(), (self.UI / ruta[1:]).read_bytes())
+            with urllib.request.urlopen(base + "/", timeout=5) as r:
+                self.assertIn(b'href="/icono-180.png"', r.read())
+            for ruta in ("/app.js", "/logo.png", "/../app.py"):
+                with self.assertRaises(urllib.error.HTTPError, msg=ruta):
+                    urllib.request.urlopen(base + ruta, timeout=5)
+
+
 class TestPantalla(unittest.TestCase):
     def test_no_hay_funciones_repetidas_entre_archivos(self):
         """Dos archivos con la misma función: la última tapa a la otra y sus botones dejan de funcionar."""

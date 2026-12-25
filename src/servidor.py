@@ -27,6 +27,9 @@ def ip_local() -> str:
         s.close()
 
 
+ICONOS_MOVIL = {"/icono.ico": "image/x-icon", "/icono-180.png": "image/png", "/icono.png": "image/png"}
+
+
 def iniciar(api, fotos_dir: Path, pagina_movil: Path, token: str, puerto_pref: int = 8765):
     """Arranca el servidor en un hilo. Devuelve el puerto usado (o None si falla)."""
 
@@ -65,6 +68,8 @@ def iniciar(api, fotos_dir: Path, pagina_movil: Path, token: str, puerto_pref: i
             q = parse_qs(u.query)
             if u.path in ("/", "/m"):
                 return self._archivo(pagina_movil, "text/html; charset=utf-8")
+            if u.path in ICONOS_MOVIL:   # el ícono de SC Móvil Tec (pestaña y pantalla de inicio del celular)
+                return self._archivo(pagina_movil.parent / u.path[1:], ICONOS_MOVIL[u.path], "max-age=86400")
             if not self._autorizado(q):
                 return self._json(401, {"ok": False, "error": "Token inválido. Escanea de nuevo el QR."})
             if u.path == "/api/productos":
