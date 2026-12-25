@@ -543,7 +543,6 @@ function anadirADia(dia = "") {
         if (que === "venta") {
           irA("rapido");
           if (fecha === hoyISO()) { rTab("inicio"); return; }
-          R.tab = "registro";
           rEntrarPasado(fecha);
         } else if (que === "gasto") abrirGastos(fecha);
         else entradaEnDia(fecha);

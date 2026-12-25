@@ -658,7 +658,7 @@ header button { white-space: nowrap; }
 .r-pas-zona .historial li.nueva { border-left-color: var(--aviso); }
 .r-pas-zona .historial li.nueva::before { color: var(--aviso); }
 
-/* Registro rápido: columnas del día */
+/* Ventas por día: columnas del día */
 .dia-cols { display: grid; grid-template-columns: repeat(6, 1fr); border-bottom: 1px solid var(--borde); }
 .dia-cols > div { display: flex; flex-direction: column; gap: 2px; padding: 12px 18px; }
 .dia-cols > div + div { border-left: 1px solid var(--borde); }
@@ -949,3 +949,9 @@ dialog.dia-nuevo h2 { color: var(--aviso); }
 .dg-pagos li { display: flex; justify-content: space-between; gap: 8px; }
 .ff label.dg-check { display: flex; flex-direction: row; justify-content: flex-start; align-items: center; gap: 8px; }
 .dg-check input { width: auto; flex: none; margin: 0; }
+
+/* «¿Se te quedaron ventas sin anotar otro día?» al final de Vender: discreto, no compite con la venta de hoy */
+#rt-inicio > .r-pas-ini { margin: 18px 0 0; padding: 12px 16px; border-style: dashed; background: transparent; }
+#rt-inicio > .r-pas-ini button.primario { background: transparent; color: var(--aviso); border: 1px solid color-mix(in srgb, var(--aviso) 60%, var(--borde)); }
+#rt-inicio > .r-pas-ini button.primario:hover { background: color-mix(in srgb, var(--aviso) 12%, transparent); }
+.r-pas-sub { display: block; font-size: 13px; opacity: .9; margin-top: 2px; }

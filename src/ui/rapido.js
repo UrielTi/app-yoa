@@ -10,7 +10,7 @@ const R = {
   regPeriodo: "mes", regFecha: null, metPeriodo: "dia", metFecha: null,
   ext: {}, // valores escritos en la ventana de extraer (se conservan al cambiar las fechas)
   literal: false, // «Dejar como lo escribí»: no aplicar el corrector
-  pasado: null,   // «2026-12-22»: registrando ventas de un día pasado (en Registro rápido)
+  pasado: null,   // «2026-12-22»: registrando ventas de un día pasado (dentro de la pestaña Vender)
   modo: "hoy", carritos: { hoy: [], pasado: [] }, // cada modo con su propio carrito
   refsExtra: [], // otras referencias a las que sirve el producto que se está registrando
   nuevas: new Set(), // ventas registradas en esta sesión («r12» rápida, «p40» de Ventas): se resaltan
@@ -30,10 +30,10 @@ async function pintarRapido() {
   await { inicio: rInicio, inventario: rInventario, registro: rRegistro }[R.tab]();
 }
 
-/* La ventana de vender es una sola: vive en Inicio rápido, o en Registro rápido mientras se
- * registran ventas de un día pasado. Cada lugar conserva su propio carrito. */
+/* La ventana de vender es una sola: en la pestaña Vender, arriba para hoy o dentro del recuadro
+ * naranja mientras se anotan ventas de un día pasado. Cada modo conserva su propio carrito. */
 function rUbicarVenta() {
-  const modo = R.tab === "registro" && R.pasado ? "pasado" : "hoy";
+  const modo = R.tab === "inicio" && R.pasado ? "pasado" : "hoy";
   if (modo === R.modo) return;
   R.carritos[R.modo] = R.carrito;
   R.carrito = R.carritos[modo];
@@ -47,7 +47,7 @@ function rUbicarVenta() {
   rPrevia();
 }
 
-// día en que se guarda lo que se registra/vende ahora: el pasado solo dentro de Registro rápido
+// día en que se guarda lo que se registra/vende ahora: el pasado solo en la pestaña Vender, con el recuadro naranja
 const rDia = () => (R.modo === "pasado" ? R.pasado : "");
 const fechaDia = (iso) => new Date(iso + "T12:00:00").toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long" }).replace(/^\p{L}/u, (c) => c.toUpperCase());
 const ayerISO = () => { const d = new Date(Date.now() - new Date().getTimezoneOffset() * 60000 - 864e5); return d.toISOString().slice(0, 10); };
@@ -55,9 +55,10 @@ const ayerISO = () => { const d = new Date(Date.now() - new Date().getTimezoneOf
 function rEntrarPasado(fecha) {
   if (!fecha) return aviso("Elige el día", true);
   if (fecha > hoyISO()) return aviso("Ese día todavía no llega", true);
-  if (fecha === hoyISO()) { aviso("Las ventas de hoy se registran en Inicio rápido"); return rTab("inicio"); }
+  if (fecha === hoyISO()) { aviso("Ese día es hoy: véndelo normal aquí mismo"); return rTab("inicio"); }
   R.pasado = fecha;
-  pintarRapido().then(() => $("#r-buscar").focus());
+  R.tab = "inicio";
+  pintarRapido().then(() => { scrollTo({ top: 0 }); $("#r-buscar").focus({ preventScroll: true }); });
 }
 
 function rSalirPasado() {
@@ -83,7 +84,7 @@ function rPintarPendientes(p) {
     ? `<button class="r-pend-mini" data-pend="abrir" title="Mostrar el recordatorio">${ico("check")} ${detalle} listos para pasar ${ico("chevron-down")}</button>`
     : `<button class="r-pend-ir" data-pend="ir" title="Abrir Inventario para pasarlos">
          <span class="r-pend-check">${ico("check")}</span>
-         <span class="r-pend-txt"><b>Los registros rápidos nuevos están listos para pasar al inventario principal</b>
+         <span class="r-pend-txt"><b>Lo nuevo que vendiste está listo para pasar al inventario</b>
            <span>${detalle} · toca aquí para pasarlos</span></span>
          <span class="r-pend-flecha">Pasar al inventario ${ico("arrow-right")}</span></button>
        <button class="r-pend-x" data-pend="ocultar" title="Ocultar este recordatorio">${ico("x")}</button>`;
@@ -131,7 +132,20 @@ function rPintarFranja() {
     : "Si se vendió hace rato y apenas se anota (hubo bolea), elige la franja en que fue.";
 }
 
+function rPintarPasado() {
+  const pasado = !!R.pasado;
+  $("#r-pas-ini").hidden = pasado;
+  $("#r-pas-zona").hidden = !pasado;
+  $("#r-pas-fecha").max = $("#r-pas-cambiar").max = ayerISO();
+  if (!$("#r-pas-fecha").value) $("#r-pas-fecha").value = ayerISO();
+  if (pasado) {
+    $("#r-pas-dia").textContent = fechaDia(R.pasado);
+    $("#r-pas-cambiar").value = R.pasado;
+  }
+}
+
 async function rInicio() {
+  rPintarPasado();
   rPintarFranja();
   await rBuscar();
   rPintarCarrito();
@@ -195,13 +209,13 @@ async function rBuscar() {
         ${rSirveHTML(p, q)}</span>
       <b>${dinero(p.precio)}</b></li>`;
   let html = "";
-  if (rap.length) html += `<li class="grupo">${q ? "En Rápido" : "Registrados en Rápido"}</li>` + rap.map((p, i) => op(p, i)).join("");
+  if (rap.length) html += `<li class="grupo">${q ? "Productos nuevos" : "Productos nuevos (aún sin pasar al inventario)"}</li>` + rap.map((p, i) => op(p, i)).join("");
   if (pri.length) html += `<li class="grupo">Del inventario principal <span class="meta">— al venderlo se descuenta su stock</span></li>` + pri.map((p, i) => op(p, rap.length + i)).join("");
   if (q && !R.sug.some((p) => norm(p.nombre) === norm(q))) html += `<li class="nuevo" data-nuevo title="Pasa este nombre al formulario de la derecha">
       <span class="r-nuevo-mas">${ico("plus")}</span>
       <span class="r-nuevo-txt"><b>Registrar «${esc(q)}»</b><span>${R.sug.length ? "¿No es ninguno de estos? " : "No está registrado. "}Toca aquí y ponle el precio a la derecha</span></span>
       ${ico("arrow-right")}</li>`;
-  if (!html) html = `<li class="meta vacia">Aún no hay productos en Rápido: regístralos a la derecha (solo nombre y precio).</li>`;
+  if (!html) html = `<li class="meta vacia">Aún no hay productos nuevos: si vendes algo que no está en el inventario, regístralo a la derecha (solo nombre y precio).</li>`;
   $("#r-sug").innerHTML = html;
 }
 
@@ -361,7 +375,7 @@ async function rRegistrar(vender) {
   R.refsExtra = [];
   rPrevia();
   if (vender) { rAgregar({ origen: "rapido", id: r.id, nombre, precio }); aviso(`«${nombre}» registrado y añadido al carrito`); }
-  else { aviso(`«${nombre}» registrado en Rápido`); rBuscar(); $("#r-reg-nombre").focus(); }
+  else { aviso(`«${nombre}» guardado en Productos nuevos`); rBuscar(); $("#r-reg-nombre").focus(); }
 }
 
 /* Precio proveedor (opcional): un texto que al tocarlo muestra el campo. */
@@ -472,17 +486,17 @@ async function rInventario() {
         <td class="n">${p.vendidos}</td>
         <td class="n">${dinero(p.ingresos)}</td>
         <td>${p.extraido ? `<span class="chip ok" title="${esc(p.principal || "")}">En inventario${p.principal_codigo ? ` · ${esc(p.principal_codigo)}` : ""}</span>`
-          : `<span class="chip pendiente" title="Pásalo desde Inventario → Extraer de Rápido">Por pasar</span>`}</td>
+          : `<span class="chip pendiente" title="Pásalo desde Inventario → Pasar productos nuevos">Por pasar</span>`}</td>
         <td class="acc"><button class="link" data-r-editar="${p.id}" title="Editar">${ico("pencil")}</button>
           <button class="link peligro" data-r-borrar="${p.id}" title="Quitar de Rápido">${ico("trash-2")}</button></td>
       </tr>`).join("")}</tbody>
     </table>`
-    : `<p class="vacio">${q ? "Ningún producto coincide." : "Aún no hay productos en Rápido."}</p>`;
+    : `<p class="vacio">${q ? "Ningún producto coincide." : "No hay productos nuevos: todo lo que se vendió ya está en el inventario."}</p>`;
   R.invLista = ps;
 }
 
 function rFormProducto(p = {}) {
-  modal(p.id ? "Editar producto rápido" : "Nuevo producto rápido",
+  modal(p.id ? "Editar producto nuevo" : "Producto nuevo (aún no está en el inventario)",
     campo("nombre", "Nombre *", p.nombre || "", "text", 'required autocomplete="off" placeholder="Ej.: Estuche iPhone 15 negro"') +
     `<div class="campos2">${campo("precio", "Precio de venta *", p.precio || "", "number", 'required min="1" step="any"')}${
       campo("costo", "Precio proveedor (opcional)", p.costo || "", "number", 'min="1" step="any" placeholder="Lo que te costó"')}</div>` +
@@ -492,19 +506,8 @@ function rFormProducto(p = {}) {
       costo: String(d.costo || "").trim(), costo_mayor: true }));
 }
 
-/* ---------------------------------------------------------------- REGISTRO RÁPIDO: bitácora por día */
+/* ---------------------------------------------------------------- VENTAS POR DÍA (data-t="registro"): bitácora por día */
 async function rRegistro() {
-  const pasado = !!R.pasado;
-  $("#r-pas-ini").hidden = pasado;
-  $("#r-pas-zona").hidden = !pasado;
-  ["#r-reg-barra", "#r-reg-etiqueta", "#r-reg-dias"].forEach((s) => ($(s).hidden = pasado));
-  $("#r-pas-fecha").max = $("#r-pas-cambiar").max = hoyISO();
-  if (!$("#r-pas-fecha").value) $("#r-pas-fecha").value = ayerISO();
-  if (pasado) {
-    $("#r-pas-dia").textContent = fechaDia(R.pasado);
-    $("#r-pas-cambiar").value = R.pasado;
-    return rInicio();
-  }
   R.regFecha = R.regFecha || hoyISO();
   $("#r-reg-fecha").value = R.regFecha;
   $$("#r-reg-periodos button").forEach((b) => b.classList.toggle("activo", b.dataset.p === R.regPeriodo));
@@ -590,7 +593,7 @@ async function actualizarPendientes() {
 const primeraFecha = (fechas) => (fechas.length ? fechas.reduce((a, b) => (a < b ? a : b)).slice(0, 10) : hoyISO());
 
 // ---------- productos
-// Sin argumentos: todo lo pendiente. Con `dia` (Registro rápido): las fechas y los productos de ese día.
+// Sin argumentos: todo lo pendiente. Con `dia` (Ventas por día): las fechas y los productos de ese día.
 async function abrirExtraerProductos(dia = null) {
   const todos = (await api.extraccion_productos("", hoyISO(), false)).productos;
   $("#ext-desde").value = dia ? dia.desde : primeraFecha(todos.map((p) => p.creado));
@@ -958,7 +961,7 @@ function enlazarRapido() {
     const p = R.invLista?.find((x) => x.id === +(ed || bo)?.dataset[ed ? "rEditar" : "rBorrar"]);
     if (!p) return;
     if (ed) return rFormProducto(p);
-    if (!p.extraido && p.ventas_pendientes) return aviso(`Tiene ${pl(p.ventas_pendientes, "venta")} sin pasar: pásalo primero al inventario (Extraer de Rápido) o anula esas ventas`, true);
+    if (!p.extraido && p.ventas_pendientes) return aviso(`Tiene ${pl(p.ventas_pendientes, "venta")} sin pasar: pásalo primero al inventario (Inventario → Pasar productos nuevos) o anula esas ventas`, true);
     const extra = p.extraido ? "\nYa está en el inventario principal: allí sigue igual." : "";
     if (!confirm(`¿Quitar «${p.nombre}» de Rápido?${extra}`)) return;
     const r = await api.rapido_eliminar_producto(p.id);
@@ -966,7 +969,7 @@ function enlazarRapido() {
     refrescar();
   });
 
-  // registrar ventas de un día pasado (dentro de Registro rápido)
+  // anotar ventas de un día pasado (recuadro naranja en la pestaña Vender)
   $("#r-pas-ir").onclick = () => rEntrarPasado($("#r-pas-fecha").value);
   $("#r-pas-fecha").addEventListener("keydown", (e) => { if (e.key === "Enter") rEntrarPasado(e.target.value); });
   $("#r-pas-salir").onclick = rSalirPasado;

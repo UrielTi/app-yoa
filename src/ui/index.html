@@ -60,7 +60,7 @@
     <header>
       <h1>Inventario</h1>
       <input class="buscar" id="buscar-prod" placeholder="Buscar por tipo, referencia (A12) o código…  (Ctrl+F)">
-      <button id="extraer-prod" data-ico="arrow-down-to-line" title="Pasar al inventario los productos registrados en Rápido">Extraer de Rápido <span class="insignia" id="badge-prod" hidden></span></button>
+      <button id="extraer-prod" data-ico="arrow-down-to-line" title="Pasar al inventario los productos nuevos que se registraron al vender">Pasar productos nuevos <span class="insignia" id="badge-prod" hidden></span></button>
       <button id="nuevo-tipo" data-ico="plus">Tipo</button>
       <button class="primario" id="nuevo-prod" data-ico="plus">Producto</button>
     </header>
@@ -100,7 +100,7 @@
   <section id="v-ventas" class="vista">
     <header><h1>Ventas</h1>
       <button id="v-gastos" data-ico="wallet" title="Anotar plata que se gastó hoy (se resta del día)">Gastos del día <span class="insignia gasto" id="badge-gastos" hidden></span></button>
-      <button id="extraer-ventas" data-ico="arrow-down-to-line" title="Pasar al historial las ventas hechas en Rápido">Extraer ventas de Rápido <span class="insignia" id="badge-ventas" hidden></span></button></header>
+      <button id="extraer-ventas" data-ico="arrow-down-to-line" title="Pasar al historial las ventas hechas en Vender">Pasar ventas de Vender <span class="insignia" id="badge-ventas" hidden></span></button></header>
     <div class="grid2 ventas">
       <div class="panel">
         <h2>Nueva venta <span class="sub-h2">· agrega varios productos para un pack</span></h2>
@@ -151,17 +151,25 @@
   <section id="v-rapido" class="vista">
     <header>
       <h1 class="rapido-tit" data-ico="zap">Vender</h1>
-      <span class="r-aparte" title="Las ventas quedan en Rápido hasta pasarlas a Ventas. Lo que ya está en el inventario descuenta su stock al venderlo.">Base aparte · lo del inventario descuenta su stock</span>
+      <span class="r-aparte" title="Lo que ya está en el inventario descuenta su stock al venderlo. Lo que aún no está queda en «Productos nuevos» (en naranja) hasta pasarlo al inventario.">Lo del inventario descuenta su stock · <span class="txt-rapido">naranja</span> = producto nuevo, aún sin pasar</span>
     </header>
     <div class="segmentado r-tabs" id="r-tabs">
       <button data-t="inicio" class="activo">Vender</button>
-      <button data-t="inventario">Inventario rápido</button>
-      <button data-t="registro">Registro rápido</button>
+      <button data-t="inventario" title="Productos que se registraron al vender y aún no están en el inventario">Productos nuevos</button>
+      <button data-t="registro" title="Lo vendido cada día y lo que falta pasar al inventario">Ventas por día</button>
     </div>
     <div class="r-pend" id="r-pend" hidden></div>
     <div id="r-descontar"></div>
 
     <div class="r-tab activa" id="rt-inicio">
+      <div class="r-pas-zona" id="r-pas-zona" hidden>
+        <div class="r-pas-banner" data-ico="history">
+          <span>Estás anotando las ventas del <b id="r-pas-dia"></b>. Todo lo que registres aquí queda en ese día. <span class="r-pas-sub">Cuando acabes, toca «Terminar» para volver a hoy.</span></span>
+          <input type="date" id="r-pas-cambiar" title="Cambiar de día">
+          <button id="r-pas-salir" data-ico="check">Terminar</button>
+        </div>
+        <div id="r-pas-slot"></div>
+      </div>
       <div class="grid2 ventas" id="rt-venta">
         <div class="panel r-vender">
           <div class="r-paso"><span class="r-num">1</span> Busca el producto y tócalo para añadirlo al carrito</div>
@@ -240,30 +248,22 @@
           </div>
         </div>
       </div>
+      <div class="r-pas-ini" id="r-pas-ini" data-ico="history">
+        <span><b>¿Se te quedaron ventas sin anotar otro día?</b> Tranquila, a todos nos pasa. Elige el día y anótalas aquí: quedan guardadas en esa fecha.</span>
+        <input type="date" id="r-pas-fecha" title="Día en que se vendió">
+        <button class="primario" id="r-pas-ir" data-ico="history">Anotar ventas de ese día</button>
+      </div>
     </div>
 
     <div class="r-tab" id="rt-inventario">
       <div class="r-barra">
-        <input class="buscar" id="r-buscar-inv" placeholder="Buscar en Rápido…">
-        <button class="primario" id="r-nuevo" data-ico="plus">Producto rápido</button>
+        <input class="buscar" id="r-buscar-inv" placeholder="Buscar producto nuevo…">
+        <button class="primario" id="r-nuevo" data-ico="plus">Producto nuevo</button>
       </div>
       <div class="panel" id="r-inv"></div>
     </div>
 
     <div class="r-tab" id="rt-registro">
-      <div class="r-pas-ini" id="r-pas-ini" data-ico="history">
-        <span>¿Quedaron ventas sin registrar otro día? Elige el día y regístralas como si fuera ese día.</span>
-        <input type="date" id="r-pas-fecha">
-        <button class="primario" id="r-pas-ir" data-ico="shopping-cart">Registrar ventas de ese día</button>
-      </div>
-      <div class="r-pas-zona" id="r-pas-zona" hidden>
-        <div class="r-pas-banner" data-ico="history">
-          <span>Estás registrando <b>ventas pasadas</b> del día <b id="r-pas-dia"></b></span>
-          <input type="date" id="r-pas-cambiar" title="Cambiar de día">
-          <button id="r-pas-salir" data-ico="check">Terminar</button>
-        </div>
-        <div id="r-pas-slot"></div>
-      </div>
       <div class="r-barra" id="r-reg-barra">
         <div class="segmentado" id="r-reg-periodos"><button data-p="dia">Día</button><button data-p="mes" class="activo">Mes</button><button data-p="anio">Año</button></div>
         <input type="date" id="r-reg-fecha">
@@ -479,9 +479,9 @@
   <p class="espera" id="qrp-espera">Esperando la foto… esta ventana se cierra sola cuando llegue.</p>
   <div class="acciones"><button class="primario" id="qrp-cerrar">Después</button></div>
 </dialog>
-<!-- Extraer de Rápido → inventario principal -->
+<!-- Pasar productos nuevos → inventario principal -->
 <dialog id="modal-extraer" class="grande">
-  <h2>Extraer productos de Rápido</h2>
+  <h2>Pasar productos nuevos al inventario</h2>
   <div class="ext-ultima" id="ext-ultima" hidden></div>
   <div class="ext-rango">¿Deseas añadir los productos registrados en Rápido del <input type="date" id="ext-desde"> al <input type="date" id="ext-hasta">?
     <label class="chk"><input type="checkbox" id="ext-todos"> Ver también los ya pasados</label></div>
@@ -495,7 +495,7 @@
     <button class="primario" id="ext-ok">Revisar antes de pasar</button></div>
 </dialog>
 <dialog id="modal-extraer-v" class="grande">
-  <h2>Extraer ventas de Rápido</h2>
+  <h2>Pasar ventas de Vender al historial</h2>
   <div class="ext-ultima" id="extv-ultima" hidden></div>
   <div class="ext-rango">¿Deseas pasar las ventas hechas en Rápido del <input type="date" id="extv-desde"> al <input type="date" id="extv-hasta">?
     <label class="chk"><input type="checkbox" id="extv-todas"> Ver también las ya pasadas</label></div>
@@ -504,7 +504,7 @@
   <div class="ext-todo"><label class="chk"><input type="checkbox" id="extv-marcar"> Marcar todas</label><span class="meta" id="extv-cuenta"></span></div>
   <div class="ext-lista" id="extv-lista"></div>
   <p class="error" id="extv-error"></p>
-  <div class="acciones"><button id="extv-cancelar">Cancelar</button><button id="extv-ir-prod" data-ico="package" hidden>Extraer productos primero</button>
+  <div class="acciones"><button id="extv-cancelar">Cancelar</button><button id="extv-ir-prod" data-ico="package" hidden>Pasar productos primero</button>
     <button class="primario" id="extv-ok">Pasar a Ventas</button></div>
 </dialog>
 <!-- Apartado: el cliente abona una parte y el producto queda en la tienda -->

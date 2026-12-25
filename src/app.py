@@ -2012,7 +2012,7 @@ class Api:
                 return {"ok": False, "error": "Tiene un apartado pendiente: entrégalo o cancélalo primero"}
             if n:
                 return {"ok": False, "error": f"Tiene {n} venta{'s' if n != 1 else ''} sin pasar al inventario: pásalo primero "
-                                             "(Inventario → Extraer de Rápido) o anula esas ventas"}
+                                             "(Inventario → Pasar productos nuevos) o anula esas ventas"}
             rc.execute("UPDATE productos SET activo=0, actualizado=? WHERE id=?", (ahora(), int(rid)))
         return {"ok": True}
 
