@@ -80,6 +80,14 @@ h3 { font-size: 12.5px; margin: 20px 2px 8px; color: var(--t2); font-weight: 650
 .chip-red { min-height: 34px; padding: 6px 12px; border-radius: 99px; font-size: 13px; background: var(--s); color: var(--t); border: 1px solid var(--b); font-weight: 600; white-space: nowrap; box-shadow: none; gap: 0; }
 .chip-red::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--ok); animation: latido 2.4s ease-out infinite; }
 .chip-red.lejos::before { background: var(--a); } .chip-red.off::before { background: var(--mal); animation: none; }
+.chip-red.espera::before { background: var(--t2); animation: none; opacity: .6; }
+.segura { margin: 10px 16px 0; padding: 12px 14px; border-radius: 14px; background: color-mix(in srgb, var(--a) 12%, var(--s)); border: 1px solid color-mix(in srgb, var(--a) 40%, transparent); font-size: 14px; display: grid; gap: 4px; }
+.segura span { color: var(--t2); }
+.segura .fila2 { margin-top: 6px; }
+.par-elegir { margin-top: 18px; display: grid; gap: 10px; text-align: left; }
+.par-elegir p { margin: 0; }
+.par-elegir button { display: block; text-align: left; line-height: 1.35; }
+.par-elegir button .meta { display: block; font-weight: 500; font-size: 13px; color: var(--t2); }
 @keyframes latido { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 60%, transparent); } 70%, 100% { box-shadow: 0 0 0 7px transparent; } }
 .sin-red { margin: 10px 16px 0; padding: 10px 14px; border-radius: 12px; background: color-mix(in srgb, var(--av) 14%, var(--s)); border: 1px solid color-mix(in srgb, var(--av) 45%, transparent); font-size: 14px; }
 

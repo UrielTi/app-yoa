@@ -1724,6 +1724,129 @@ class TestCelulares(Base):
         self.assertEqual(app.proximo_pago_deuda(d, hoy)["vence"], app.dt.date(2027, 2, 28), "mes corto: el último día")
 
 
+    # ---------- conexión que no se cae (lo aprendido en Moviltec)
+    def test_la_conexion_se_reutiliza_aunque_un_error_no_lea_el_cuerpo(self):
+        """Keep-alive: un 401 a una petición con cuerpo no debe dañar la petición siguiente en la misma conexión."""
+        import http.client, json as _json
+        con = http.client.HTTPConnection("127.0.0.1", self.api.puerto, timeout=5)
+        con.request("POST", "/api/v1/vender", body=b'{"items": [], "uid": "abcdefgh12"}', headers={"Content-Type": "application/json"})
+        r = con.getresponse(); r.read()
+        self.assertEqual(r.status, 401)
+        sock = con.sock
+        self.assertIsNotNone(sock, "la conexión sigue abierta (HTTP/1.1)")
+        con.request("GET", "/api/v1/hola")
+        r = con.getresponse()
+        self.assertEqual((r.status, _json.loads(r.read())["app"]), (200, "scmoviltec"))
+        self.assertIs(con.sock, sock, "la misma conexión atendió las dos peticiones")
+        con.request("GET", "/sw.js")
+        r = con.getresponse(); js = r.read().decode()
+        self.assertEqual(r.status, 200)
+        self.assertIn(f"scmoviltec-celular-{app.VERSION}", js, "el service worker lleva la versión de la app")
+        self.assertNotIn("__VERSION__", js)
+        con.close()
+
+    def test_volver_a_escanear_con_su_llave_no_lo_repite(self):
+        tok, did = self.emparejar("Laura", "vendedora")
+        c = self.api.celular_codigo("Laura Gómez", "dueno")
+        st, r = self.pedir("/api/v1/emparejar", datos={"codigo": c["codigo"], "anterior": tok})
+        self.assertEqual(st, 200, r)
+        self.assertTrue(r["reanudado"])
+        self.assertEqual((r["token"], r["dispositivo"]["id"], r["dispositivo"]["rol"]), (tok, did, "dueno"), "mismo celular, nombre y rol nuevos")
+        with app.conectar() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM dispositivos").fetchone()[0], 1)
+        self.assertEqual(self.pedir("/api/v1/mes", tok)[0], 200, "ahora es dueño")
+        self.assertTrue(self.api.celular_codigo_usado(c["codigo"])["usado"])
+
+    def test_sin_su_llave_elige_que_ya_estaba_conectado(self):
+        tok_laura, laura = self.emparejar("Laura", "vendedora")
+        _, ana = self.emparejar("Ana", "vendedora")
+        _, uriel = self.emparejar("Uriel", "dueno")
+        c = self.api.celular_codigo("Laura", "vendedora")
+        st, r = self.pedir("/api/v1/emparejar/elegir", datos={"codigo": c["codigo"]})
+        self.assertEqual(st, 200, r)
+        self.assertEqual(sorted(x["id"] for x in r["celulares"]), sorted([laura, ana]), "solo los del mismo rol (nunca el del dueño)")
+        st, r = self.pedir("/api/v1/emparejar", datos={"codigo": c["codigo"], "dispositivo": uriel})
+        self.assertEqual(st, 400, "con un código de vendedora no se puede volver dueño")
+        c = self.api.celular_codigo("Laura", "vendedora")
+        self.pedir("/api/v1/emparejar/elegir", datos={"codigo": c["codigo"]})   # mirar la lista no gasta el código
+        st, r = self.pedir("/api/v1/emparejar", datos={"codigo": c["codigo"], "dispositivo": laura})
+        self.assertEqual(st, 200, r)
+        nueva = r["token"]
+        self.assertEqual(r["dispositivo"]["id"], laura)
+        self.assertNotEqual(nueva, tok_laura)
+        with app.conectar() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM dispositivos").fetchone()[0], 3, "no quedó repetido")
+            self.assertNotIn(nueva, str([dict(x) for x in con.execute("SELECT * FROM celular_llaves")]), "solo el hash")
+        for t in (tok_laura, nueva):   # la llave de antes sigue sirviendo (otra dirección, otro navegador)
+            self.assertEqual(self.pedir("/api/v1/yo", t)[1]["nombre"], "Laura")
+        self.assertTrue(self.api.celular_desconectar(laura)["ok"])
+        for t in (tok_laura, nueva):
+            self.assertEqual(self.pedir("/api/v1/yo", t)[0], 401, "desconectar corta todas sus llaves")
+        self.assertEqual(self.pedir("/api/v1/emparejar/elegir", datos={"codigo": "999999"})[0], 400)
+
+    def test_el_puerto_no_cambia_si_se_libera_a_tiempo(self):
+        import socket, threading, servidor
+        ocupado = socket.socket(); ocupado.bind(("0.0.0.0", 18791)); ocupado.listen()
+        threading.Timer(1.0, ocupado.close).start()
+        self.assertEqual(servidor.iniciar(None, Path(self._tmp.name), Path(self._tmp.name), "t", 18791, esperar=6), 18791,
+                         "esperó a que la app anterior soltara el puerto")
+        ocupado2 = socket.socket(); ocupado2.bind(("0.0.0.0", 18795)); ocupado2.listen()
+        try:
+            self.assertEqual(servidor.iniciar(None, Path(self._tmp.name), Path(self._tmp.name), "t", 18795, esperar=0), 18796)
+        finally:
+            ocupado2.close()
+
+    def test_una_sola_app_abierta(self):
+        import threading, instancia
+        nombre = f"Local\\SCMoviltec-prueba-{os.getpid()}"
+        a, b = instancia.Candado(nombre), instancia.Candado(nombre)
+        self.assertTrue(a.tomar())
+        res = {}
+        t = threading.Thread(target=lambda: res.update(b=b.tomar(espera=0.3))); t.start(); t.join()
+        self.assertFalse(res["b"], "la segunda no arranca mientras la primera está abierta")
+        a.soltar()
+        t = threading.Thread(target=lambda: (res.update(b=b.tomar(espera=1)), b.soltar())); t.start(); t.join()
+        self.assertTrue(res["b"], "cerrada la primera, la siguiente sí abre")
+        self.assertTrue(instancia.ya_abierto(self.api.puerto))
+        self.assertFalse(instancia.ya_abierto(18799, espera=0.5))
+
+
+class TestEnergia(unittest.TestCase):
+    def test_lee_que_hace_la_tapa_en_ingles_y_en_espanol(self):
+        import energia
+        en = """Power Setting GUID: 5ca83367-6e45-459f-a27b-476b1d01c936  (Lid close action)
+      Possible Setting Index: 000
+      Possible Setting Friendly Name: Do nothing
+    Current AC Power Setting Index: 0x00000001
+    Current DC Power Setting Index: 0x00000001"""
+        es = """GUID de configuración de energía: 5ca83367-6e45-459f-a27b-476b1d01c936  (Acción de cerrar la tapa)
+    Índice de configuración de corriente alterna actual: 0x00000000
+    Índice de configuración de corriente continua actual: 0x00000002"""
+        self.assertEqual(energia.leer_tapa(en), {"hay_tapa": True, "enchufado": "dormir", "bateria": "dormir"})
+        self.assertEqual(energia.leer_tapa(es), {"hay_tapa": True, "enchufado": "nada", "bateria": "hibernar"})
+        self.assertFalse(energia.leer_tapa("Power Scheme GUID: 381b  (Balanced)")["hay_tapa"], "PC de escritorio: sin tapa")
+
+    def test_no_se_duerme_enchufado_y_si_con_bateria(self):
+        import energia
+        enchufado = {"v": True}
+        with mock.patch.object(energia, "corriente", lambda: {"enchufado": enchufado["v"], "bateria": 80, "tiene_bateria": True}):
+            d = energia.Despierto(revisar_cada=0.05).iniciar()
+            try:
+                for _ in range(40):
+                    if d.activo:
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(d.activo, "enchufado: se le pide a Windows que no duerma")
+                enchufado["v"] = False
+                for _ in range(40):
+                    if not d.activo:
+                        break
+                    time.sleep(0.05)
+                self.assertFalse(d.activo, "con batería: se deja dormir")
+            finally:
+                d.detener()
+        self.assertFalse(d.activo)
+
 class TestTailscale(unittest.TestCase):
     def test_lee_el_estado_y_quien_esta_directo_en_la_tienda(self):
         import json as _json

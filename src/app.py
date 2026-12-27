@@ -26,11 +26,13 @@ import segno
 import webview
 
 import corrector
+import energia
+import instancia
 import servidor
 import tailscale
 
 APP_NAME = "SCMoviltec · Ventas e inventario"
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 # "usuario/repositorio" público en GitHub donde se publican los Releases con el .exe.
 # Vacío = el actualizador queda apagado.
 GITHUB_REPO = "UrielTi/app-yoa"
@@ -370,6 +372,11 @@ CREATE TABLE IF NOT EXISTS peticiones (     -- cada escritura del celular lleva 
     respuesta      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_peticiones_fecha ON peticiones(fecha);
+CREATE TABLE IF NOT EXISTS celular_llaves ( -- llaves extra de un celular que ya estaba (volvió a escanear sin su llave)
+    token_hash     TEXT PRIMARY KEY,        -- SHA-256, igual que dispositivos.token_hash
+    dispositivo_id INTEGER NOT NULL,
+    creado         TEXT NOT NULL
+);
 """
 # columnas «quién lo hizo» que se agregan a tablas que ya existen
 COLUMNAS_DISPOSITIVO = {"productos": "dispositivo_id INTEGER", "ventas": "dispositivo_id INTEGER",
@@ -851,6 +858,7 @@ class Api:
         self.remoto = {"instalado": False, "conectado": False, "nombre": "", "ips": [], "https_activo": False, "error": ""}
         self._codigos = {}        # códigos de emparejar vigentes: {«123456»: {nombre, rol, vence}}
         self._emparejados = {}    # código → id del celular que lo usó (el panel lo muestra al instante)
+        self._despierto = energia.Despierto()   # main() lo inicia: enchufado, el PC no se duerme
 
     def _leer_token(self) -> str:
         try:
@@ -901,8 +909,9 @@ class Api:
         CONFIG_PATH.write_text(json.dumps(cfg), encoding="utf-8")
         return {"ok": True}
 
-    def iniciar_servidor(self):
-        self.puerto = servidor.iniciar(self, FOTOS_DIR, Path(recurso("ui")), self.token)
+    def iniciar_servidor(self, esperar_puerto: float = 0):
+        # si el puerto está ocupado (la app anterior se está cerrando) se espera: cambiarlo deja a los celulares sin el PC
+        self.puerto = servidor.iniciar(self, FOTOS_DIR, Path(recurso("ui")), self.token, esperar=esperar_puerto)
         if self.puerto:   # Tailscale tarda: se revisa aparte para no demorar la ventana
             threading.Thread(target=self.revisar_remoto, daemon=True).start()
 
@@ -3772,6 +3781,19 @@ Volver a [[Inicio]]
             self.remoto = {**self.remoto, "directos": est.get("directos", []), "revisado": dt.datetime.now().timestamp()}
         return "local" if ip in (self.remoto.get("directos") or []) else "lejos"
 
+    # ---------- que el PC no se duerma
+    def energia_estado(self):
+        """Panel: si el PC está enchufado (y por eso no se duerme) y qué hace al cerrar la tapa."""
+        c = energia.corriente()
+        return {**c, "despierto": self._despierto.activo, "tapa": energia.tapa()}
+
+    def energia_tapa_nada(self):
+        """Botón del panel: enchufado, cerrar la tapa no hace nada (el PC sigue atendiendo a los celulares)."""
+        r = energia.tapa_no_hace_nada()
+        if r.get("ok"):
+            self._log("ajuste", "Cerrar la tapa ya no duerme el PC (enchufado)", "")
+        return r
+
     # ---------- emparejar y desconectar
     def celulares(self):
         """Panel del PC: los celulares conectados, cuándo se usó cada uno y si fue en la tienda o de lejos."""
@@ -3782,7 +3804,7 @@ Volver a [[Inicio]]
             d["activo"] = bool(d["activo"])
             d["rol_txt"] = ROLES.get(d["rol"], d["rol"])
         return {"celulares": ds, "remoto": self.remoto_publico(), "direcciones": self.direcciones(),
-                "negocio": self.negocio()}
+                "negocio": self.negocio(), "energia": self.energia_estado()}
 
     def celular_codigo(self, nombre: str, rol: str):
         """«Conectar un celular»: QR y código de 6 dígitos, de un solo uso, que vence en 10 minutos."""
@@ -3818,12 +3840,58 @@ Volver a [[Inicio]]
         self._codigos.pop(str(codigo), None)
         return {"ok": True}
 
-    def emparejar(self, codigo: str, ip: str = ""):
-        """El celular manda el código: recibe su propio token (256 bits). El PC guarda solo su hash."""
+    CODIGO_MALO = "Ese código no sirve o ya venció. Pide uno nuevo en el PC: Celulares → Conectar un celular."
+
+    def _codigo_vigente(self, codigo: str, gastar: bool):
         codigo = re.sub(r"\D", "", str(codigo or ""))
-        c = self._codigos.pop(codigo, None)   # de un solo uso, sirva o no
-        if not c or c["vence"] < dt.datetime.now().timestamp():
-            return {"ok": False, "error": "Ese código no sirve o ya venció. Pide uno nuevo en el PC: Celulares → Conectar un celular."}
+        c = self._codigos.pop(codigo, None) if gastar else self._codigos.get(codigo)   # de un solo uso, sirva o no
+        return codigo, (c if c and c["vence"] >= dt.datetime.now().timestamp() else None)
+
+    def celulares_elegibles(self, codigo: str):
+        """Con un código vigente (sin gastarlo): los celulares de ese rol que ya están conectados, para que un
+        celular que perdió su llave vuelva a ser el mismo («Este celular ya estaba conectado») y no quede repetido."""
+        _, c = self._codigo_vigente(codigo, gastar=False)
+        if not c:
+            return {"ok": False, "error": self.CODIGO_MALO}
+        with conectar() as con:
+            ds = filas(con.execute("""SELECT id, nombre, rol, ultimo_uso FROM dispositivos WHERE activo=1 AND rol=?
+                                      ORDER BY COALESCE(ultimo_uso, creado) DESC""", (c["rol"],)))
+        return {"ok": True, "nombre": c["nombre"], "rol": c["rol"], "rol_txt": ROLES[c["rol"]],
+                "celulares": [{**d, "rol_txt": ROLES[d["rol"]]} for d in ds]}
+
+    def emparejar(self, codigo: str, ip: str = "", anterior: str = "", dispositivo=None):
+        """El celular manda el código: recibe su propio token (256 bits). El PC guarda solo su hash.
+        - `anterior`: la llave que ya tenía este celular. Si sigue sirviendo, es el mismo celular: se le pone el
+          nombre y el rol del código nuevo (lo decide el PC) y sigue con su llave. No queda repetido.
+        - `dispositivo`: el que eligió en «Este celular ya estaba conectado» (mismo rol que el código): recibe una
+          llave más y sigue siendo el mismo, con su historial."""
+        codigo, c = self._codigo_vigente(codigo, gastar=True)
+        if not c:
+            return {"ok": False, "error": self.CODIGO_MALO}
+        previo = self.celular_por_token(anterior, ip) if anterior else None
+        if previo or dispositivo:
+            with conectar() as con:
+                if previo:
+                    did, token = previo["id"], anterior
+                    con.execute("UPDATE dispositivos SET nombre=?, rol=? WHERE id=?", (c["nombre"], c["rol"], did))
+                    nombre, rol = c["nombre"], c["rol"]
+                else:
+                    try:
+                        did = int(dispositivo)
+                    except (TypeError, ValueError):
+                        did = 0
+                    d = con.execute("SELECT id, nombre, rol FROM dispositivos WHERE id=? AND activo=1", (did,)).fetchone()
+                    if not d or d["rol"] != c["rol"]:
+                        return {"ok": False, "error": "Ese celular ya no está conectado. Pide un código nuevo y conéctalo como nuevo."}
+                    token, nombre, rol = secrets.token_urlsafe(32), d["nombre"], d["rol"]
+                    con.execute("INSERT INTO celular_llaves (token_hash, dispositivo_id, creado) VALUES (?,?,?)",
+                                (hash_token(token), did, ahora()))
+                con.execute("UPDATE dispositivos SET ultimo_uso=?, ultima_ip=?, donde=? WHERE id=?", (ahora(), ip, self.donde(ip), did))
+                self._log("celular", f"Volvió a conectarse el celular de {nombre} ({ROLES[rol]})", "", con)
+            self._emparejados[codigo] = did
+            self.cambios += 1
+            return {"ok": True, "token": token, "reanudado": True,
+                    "dispositivo": {"id": did, "nombre": nombre, "rol": rol, "rol_txt": ROLES[rol]}}
         token = secrets.token_urlsafe(32)
         with conectar() as con:
             did = con.execute("""INSERT INTO dispositivos (nombre, rol, token_hash, creado, ultimo_uso, ultima_ip, donde)
@@ -3839,8 +3907,11 @@ Volver a [[Inicio]]
         if not token:
             return None
         with conectar() as con:
+            h = hash_token(token)
             d = con.execute("SELECT id, nombre, rol, ultimo_uso, ultima_ip FROM dispositivos WHERE token_hash=? AND activo=1",
-                            (hash_token(token),)).fetchone()
+                            (h,)).fetchone() or con.execute(
+                """SELECT d.id, d.nombre, d.rol, d.ultimo_uso, d.ultima_ip FROM celular_llaves l
+                   JOIN dispositivos d ON d.id = l.dispositivo_id WHERE l.token_hash=? AND d.activo=1""", (h,)).fetchone()
             if not d:
                 return None
             d = dict(d)
@@ -4100,8 +4171,13 @@ def main():
         exe = Path(sys.executable).resolve()
         if not exe.with_name("actualizar.bat").exists():
             exe.with_name("Inventario_nuevo.exe").unlink(missing_ok=True)
+    # una sola app por PC: si ya hay una abierta, se trae al frente y esta se cierra
+    candado = instancia.asegurar_unica(APP_NAME, servidor.PUERTO)
+    if candado is None:
+        return
     api = Api()
-    api.iniciar_servidor()
+    api.iniciar_servidor(esperar_puerto=20)
+    api._despierto.iniciar()   # enchufado: el PC no se duerme mientras la app atiende a los celulares
     webview.create_window(APP_NAME, url=recurso("ui/index.html"), js_api=api,
                           width=1200, height=800, min_size=(900, 600))
     webview.start(debug="--debug" in sys.argv)

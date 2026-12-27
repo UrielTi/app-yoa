@@ -41,7 +41,7 @@ temaCelular(localStorage.getItem("sc.tema") || "");
 const S = {
   token: localStorage.getItem("sc.token") || "",
   yo: JSON.parse(localStorage.getItem("sc.yo") || "null"),
-  tab: "hoy", enLinea: true, visto: null, base: "", carro: [], metodo: "", version: null, pedidoVisto: "",
+  tab: "hoy", enLinea: null /* null = todavía no se sabe */, visto: null, escribiendo: 0, nuevaVersion: false, base: "", carro: [], metodo: "", version: null, pedidoVisto: "",
   fotos: new Map(),
 };
 
@@ -66,7 +66,7 @@ async function pedir(ruta, { metodo = "GET", cuerpo, tipo, uid, espera = 9000 } 
       if (uid) h["X-Uid"] = uid;
       const r = await fetch(base + ruta, { method: metodo, headers: h, body: cuerpo, signal: ctl.signal, cache: "no-store" });
       clearTimeout(t);
-      S.base = base;
+      S.base = base; S.contacto = Date.now();
       const d = await r.json().catch(() => ({ ok: false, error: "Respuesta inválida del PC" }));
       if (r.status === 401 && d.emparejar) { desemparejar(d.error); throw Object.assign(new Error(d.error), { manejado: true }); }
       ponerEnLinea(true);
@@ -82,9 +82,21 @@ async function pedir(ruta, { metodo = "GET", cuerpo, tipo, uid, espera = 9000 } 
   throw Object.assign(new Error("Sin conexión con el PC"), { sinRed: true, causa: ultimoError });
 }
 
-/** GET que guarda lo último en el celular. Sin conexión devuelve lo guardado (y la hora en que se vio). */
+/** GET que guarda lo último en el celular. Sin conexión devuelve lo guardado (y la hora en que se vio).
+ * Al abrir (o si ya se sabe que no hay conexión) lo guardado sale AL INSTANTE y se pide al PC por detrás:
+ * si el PC está dormido o lejos, no se queda la pantalla esperando. */
 async function leer(ruta) {
   const clave = "sc.v." + ruta;
+  const g0 = S.enLinea !== true && JSON.parse(localStorage.getItem(clave) || "null");
+  if (g0) {
+    if (S.enLinea === false) { S.visto = Math.min(S.visto || g0.t, g0.t); pintarRed(); }
+    pedir(ruta).then((d) => {
+      if (d.ok === false) return;
+      localStorage.setItem(clave, JSON.stringify({ t: Date.now(), d }));
+      refrescarVista();
+    }).catch(() => {});
+    return { d: g0.d, t: g0.t, fresco: false };
+  }
   try {
     const d = await pedir(ruta);
     if (d.ok === false) throw Object.assign(new Error(d.error), { respuesta: d });
@@ -100,7 +112,12 @@ async function leer(ruta) {
 
 /** Escritura: siempre con uid; el mismo uid en el reintento → el PC devuelve la misma respuesta. */
 async function escribir(ruta, datos, uid = nuevoUid()) {
-  if (!S.enLinea) await pedir("/api/v1/pulso").catch(() => {});
+  S.escribiendo++;
+  try { return await escribirYa(ruta, datos, uid); } finally { S.escribiendo--; recargarSiSePuede(); }
+}
+async function escribirYa(ruta, datos, uid) {
+  // si hace rato no se sabe del PC (pudo dormirse), se pregunta rápido antes de mandar la venta
+  if (S.enLinea !== true || Date.now() - (S.contacto || 0) > 7000) await pedir("/api/v1/pulso", { espera: 5000 }).catch(() => {});
   if (!S.enLinea) return { ok: false, error: "Sin conexión con el PC: vender o registrar necesita conexión. Revisa el Wi-Fi o Tailscale." };
   const intentar = () => datos instanceof Blob
     ? pedir(ruta, { metodo: "POST", cuerpo: datos, tipo: "image/jpeg", uid, espera: 30000 })
@@ -114,19 +131,39 @@ async function escribir(ruta, datos, uid = nuevoUid()) {
 
 function ponerEnLinea(si) {
   if (S.enLinea === si) return;
+  const volvio = si && S.enLinea === false;
   S.enLinea = si;
   if (si) S.visto = null;
   pintarRed();
+  if (volvio) refrescarVista();   // el PC despertó: lo nuevo aparece solo, sin volver a escanear nada
+}
+
+/** Vuelve a pintar la pestaña con lo nuevo, solo si es de mirar (no borra lo que se está escribiendo). */
+function refrescarVista() {
+  clearTimeout(refrescarVista.t);
+  refrescarVista.t = setTimeout(() => {
+    if (!S.yo || $("#app").hidden || !$("#hoja").hidden) return;
+    if (!["hoy", "avisos", "mes", "facturas", "deudas"].includes(S.tab)) return;
+    ({ hoy: vistaHoy, avisos: vistaAvisos, mes: vistaMes, facturas: vistaFacturas, deudas: vistaDeudas }[S.tab])();
+  }, 80);
+}
+
+/** Versión nueva de la app (la bajó el service worker): se recarga solo cuando no se está vendiendo ni
+ * escribiendo nada. El carrito queda guardado en el celular, así que no se pierde. */
+function recargarSiSePuede() {
+  if (!S.nuevaVersion || S.escribiendo || !$("#hoja").hidden) return;
+  if (document.activeElement?.matches?.("input, textarea, select") && !document.hidden) return;
+  location.reload();
 }
 
 function pintarRed() {
   const chip = $("#cab-red");
   const lejos = S.yo?.donde === "lejos" || location.protocol === "https:" && S.yo?.donde !== "local";
-  chip.className = "chip-red" + (!S.enLinea ? " off" : lejos ? " lejos" : "");
-  chip.textContent = !S.enLinea ? "Sin conexión" : lejos ? "A distancia" : "En el local";
-  $("#sin-red").hidden = S.enLinea;
+  chip.className = "chip-red" + (S.enLinea === null ? " espera" : !S.enLinea ? " off" : lejos ? " lejos" : "");
+  chip.textContent = S.enLinea === null ? "Conectando…" : !S.enLinea ? "Sin conexión" : lejos ? "A distancia" : "En el local";
+  $("#sin-red").hidden = S.enLinea !== false;
   $("#sin-red").textContent = S.visto ? `Sin conexión · visto a las ${horaTxt(S.visto)} · Se puede mirar; para vender o registrar hace falta conexión.`
-    : "Sin conexión con el PC. Revisa el Wi-Fi de la tienda o Tailscale.";
+    : "Sin conexión con el PC: ves lo último guardado. Para vender o registrar hace falta conexión. Revisa que el PC esté prendido y con la app abierta.";
   $$(".necesita-red").forEach((b) => (b.disabled = !S.enLinea));
 }
 
@@ -139,27 +176,64 @@ function desemparejar(motivo) {
   $("#par-msg").textContent = motivo || "";
 }
 
-async function emparejar(codigo) {
+const postJSON = async (ruta, datos) => (await fetch(ruta, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(datos) })).json();
+
+/** Canjea el código. Si este celular ya tenía llave, la manda: el PC lo reconoce y no queda repetido.
+ * Si no la tiene (borraron los datos del navegador, otra dirección…), pregunta si ya estaba conectado. */
+async function emparejar(codigo, dispositivo) {
   codigo = String(codigo || "").replace(/\D/g, "");
   if (codigo.length !== 6) { $("#par-msg").textContent = "El código tiene 6 números."; return; }
-  $("#par-ok").disabled = true; $("#par-msg").textContent = "Conectando…";
+  $("#par-ok").disabled = true; $("#par-msg").textContent = "Conectando…"; $("#par-elegir").hidden = true;
   try {
-    const r = await (await fetch("/api/v1/emparejar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ codigo }) })).json();
+    const anterior = S.token || "";
+    if (!anterior && dispositivo === undefined) {
+      const e = await postJSON("/api/v1/emparejar/elegir", { codigo });
+      if (!e.ok) { $("#par-msg").textContent = e.error; return; }
+      if (e.celulares.length) return elegirCelular(codigo, e);
+    }
+    const r = await postJSON("/api/v1/emparejar", { codigo, anterior, dispositivo: dispositivo || null });
     if (!r.ok) { $("#par-msg").textContent = r.error; return; }
     S.token = r.token; localStorage.setItem("sc.token", r.token);
+    localStorage.removeItem("sc.yo"); S.yo = null;   // nombre y rol pueden haber cambiado: se piden de nuevo
     await arrancar();
-    aviso(`✓ Listo, ${r.dispositivo.nombre}: este celular quedó conectado como ${r.dispositivo.rol_txt}`);
+    aviso(r.reanudado ? `✓ Listo, ${r.dispositivo.nombre}: este celular sigue conectado como ${r.dispositivo.rol_txt}`
+      : `✓ Listo, ${r.dispositivo.nombre}: este celular quedó conectado como ${r.dispositivo.rol_txt}`);
   } catch { $("#par-msg").textContent = "No se pudo hablar con el PC. ¿Estás en el Wi-Fi de la tienda y la app está abierta en el PC?"; }
   finally { $("#par-ok").disabled = false; }
+}
+
+function elegirCelular(codigo, e) {
+  $("#par-msg").textContent = "";
+  const caja = $("#par-elegir");
+  caja.innerHTML = `<p><b>¿Este celular ya estaba conectado?</b></p>
+    <p class="sub">Si es uno de estos, elígelo: sigue siendo el mismo, con lo que ya registró.</p>
+    ${e.celulares.map((c) => `<button class="sec grande" data-disp="${c.id}">Sí, es el de <b>${esc(c.nombre)}</b> · ${esc(c.rol_txt)}${c.ultimo_uso ? `<span class="meta">Usado ${esc(fechaTxt(c.ultimo_uso))}</span>` : ""}</button>`).join("")}
+    <button class="grande" data-disp="0">No, es un celular nuevo (${esc(e.nombre)})</button>`;
+  caja.hidden = false;
+  caja.onclick = (ev) => {
+    const b = ev.target.closest("button[data-disp]"); if (!b) return;
+    caja.hidden = true;
+    emparejar(codigo, +b.dataset.disp || 0);
+  };
 }
 
 // ------------------------------------------------------------------ arranque y pestañas
 async function arrancar() {
   $("#emparejar").hidden = true;
+  if (S.yo) pintarApp();   // con lo guardado, al instante: no se espera al PC (puede estar dormido)
   let r;
-  try { r = await leer("/api/v1/yo"); } catch (e) { if (e.manejado) return; r = null; }
-  if (!r && !S.yo) { desemparejar("No se pudo hablar con el PC. Vuelve a intentarlo en el Wi-Fi de la tienda."); return; }
-  if (r) { S.yo = r.d; localStorage.setItem("sc.yo", JSON.stringify(r.d)); }
+  try { r = await pedir("/api/v1/yo", { espera: 8000 }); } catch (e) { if (e.manejado) return; r = null; }
+  if (r && r.ok !== false) {
+    const cambio = JSON.stringify(r) !== JSON.stringify(S.yo);
+    S.yo = r; localStorage.setItem("sc.yo", JSON.stringify(r));
+    if (cambio || $("#app").hidden) pintarApp();
+    ofrecerDireccionSegura();
+    return;
+  }
+  if (!S.yo) desemparejar("No se pudo hablar con el PC. Vuelve a intentarlo en el Wi-Fi de la tienda.");
+}
+
+function pintarApp() {
   if (S.yo?.tema) temaCelular(S.yo.tema);
   $("#app").hidden = false;
   $("#cab-negocio").textContent = S.yo.negocio || "SC Móvil Tec";
@@ -688,6 +762,8 @@ async function pulso() {
     S.version = p.version;
     if (p.tema) temaCelular(p.tema, true);   // si cambian el tema en el PC, el celular lo sigue
     mostrarPedido(p.pedido);
+    if (p.app && S.yo && p.app !== S.yo.version) registrarSW.reg?.update().catch(() => {});   // el PC se actualizó
+    recargarSiSePuede();
   } catch { /* sin conexión: ya se avisa arriba */ }
 }
 
@@ -738,7 +814,37 @@ window.addEventListener("hashchange", () => {   // un QR nuevo con la página ya
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { pulso(); if (S.tab === "hoy") vistaHoy(); } });
 setInterval(pulso, 5000);
 
+/** Guarda la app en el celular (solo en la dirección segura, https). Si llega una versión nueva, se recarga
+ * cuando no se está vendiendo ni escribiendo. */
+function registrarSW() {
+  if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
+  const habiaUna = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!habiaUna) return;   // la primera vez solo se guardó la app: no hace falta recargar
+    S.nuevaVersion = true;
+    recargarSiSePuede();
+  });
+  navigator.serviceWorker.register("/sw.js").then((reg) => { registrarSW.reg = reg; }).catch(() => {});
+}
+
+/** Abierta por el Wi-Fi (http), la app no puede abrir sin el PC. Si este celular llega a la dirección de
+ * Tailscale (https, no cambia), se ofrece pasarse a ella: allá abre siempre, aunque el PC esté apagado. */
+async function ofrecerDireccionSegura() {
+  const lejos = S.yo?.direcciones?.lejos;
+  if (location.protocol !== "http:" || !lejos || localStorage.getItem("sc.segura.no") === new Date().toDateString()) return;
+  const ctl = new AbortController(); setTimeout(() => ctl.abort(), 4000);
+  const llega = await fetch(lejos + "/api/v1/hola", { signal: ctl.signal, cache: "no-store" }).then((r) => r.ok).catch(() => false);
+  if (!llega) return;
+  const b = $("#segura");
+  b.innerHTML = `<b>Que la app abra aunque el PC esté apagado</b><span>Este celular tiene Tailscale: usa la dirección segura, que sirve en la tienda y de lejos.</span>
+    <div class="fila2"><button id="segura-si">Cambiar</button><button class="sec" id="segura-no">Ahora no</button></div>`;
+  b.hidden = false;
+  $("#segura-si").onclick = () => { location.href = `${lejos}/m#llave=${encodeURIComponent(S.token)}`; };
+  $("#segura-no").onclick = () => { localStorage.setItem("sc.segura.no", new Date().toDateString()); b.hidden = true; };
+}
+
 (async function inicio() {
+  registrarSW();   // primero: también la primera vez (al emparejar), para que la próxima abra sin el PC
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.get("llave")) {   // vino desde «Abrir la dirección de lejos»: la llave pasa a esta dirección
     S.token = h.get("llave"); localStorage.setItem("sc.token", S.token);
@@ -754,5 +860,4 @@ setInterval(pulso, 5000);
   await arrancar();
   pintarCarro();
   pulso();
-  if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 })();

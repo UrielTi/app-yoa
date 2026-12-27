@@ -8,6 +8,9 @@
 - El QR viejo (token único de config.json) sigue sirviendo UNA versión más, solo para lo que hacía
   (buscar, fotos y comprobantes) y con el aviso «Empareja este celular». El PC lo sigue usando para ver las fotos.
 - No sale a internet: escucha en la red local y en la red privada de Tailscale.
+- La conexión se reutiliza (HTTP/1.1): antes de responder un error se lee y bota lo que mandó el celular,
+  para que esos bytes no dañen la petición siguiente (el service worker no se instalaba por eso en Moviltec).
+- Los puertos no cambian: si están ocupados (la app anterior se está cerrando) se espera a que se liberen.
 """
 import json
 import re
@@ -19,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+PUERTO, PUERTO_HTTPS = 8765, 9765   # fijos: los celulares guardan la dirección
 MAX_FOTO = 12 * 1024 * 1024        # QR viejo (el celular ya la reduce a ~300 KB)
 MAX_FOTO_V1 = 2 * 1024 * 1024      # celulares emparejados: el celular la reduce antes de subirla
 MAX_JSON_V1 = 3 * 1024 * 1024      # un pago con la foto del comprobante adentro (base64)
@@ -76,17 +80,38 @@ class _Intentos:
 def _manejador(api, fotos_dir: Path, ui_dir: Path, token: str):
     """La clase que atiende cada petición (la misma para HTTP en el local y HTTPS de lejos)."""
     intentos = _Intentos()
+    version = lambda: str(api.negocio().get("version") or "") if api is not None else ""
     pagina_vieja = ui_dir / "movil.html"
     pagina = ui_dir / "celular" / "index.html"
 
     class Manejador(BaseHTTPRequestHandler):
         server_version = "SCMoviltec"
-        protocol_version = "HTTP/1.0"
+        protocol_version = "HTTP/1.1"   # la conexión se reutiliza: de lejos (TLS) cada conexión nueva cuesta
+        timeout = 30                    # un celular que se va de la red no deja hilos colgados
 
         def log_message(self, *a):  # silencio
             pass
 
         # ---------- utilidades
+        def parse_request(self):
+            self._cuerpo_leido = False   # una misma conexión atiende varias peticiones
+            return super().parse_request()
+
+        def _descartar_cuerpo(self):
+            """Lee y bota lo que mandó el celular y nadie leyó (p. ej. antes de un 401): con la conexión
+            reutilizada, esos bytes quedarían pegados a la petición siguiente y la dañarían."""
+            if getattr(self, "_cuerpo_leido", True):
+                return
+            self._cuerpo_leido = True
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            if n > MAX_FOTO or n < 0:
+                self.close_connection = True   # demasiado para leerlo: se cierra la conexión
+            elif n > 0:
+                self.rfile.read(n)
+
         @property
         def ip(self) -> str:
             return self.client_address[0]
@@ -115,6 +140,7 @@ def _manejador(api, fotos_dir: Path, ui_dir: Path, token: str):
                 self.send_header("Access-Control-Max-Age", "600")
 
         def _json(self, codigo, obj):
+            self._descartar_cuerpo()
             cuerpo = json.dumps(obj, ensure_ascii=False).encode()
             self.send_response(codigo)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -124,8 +150,9 @@ def _manejador(api, fotos_dir: Path, ui_dir: Path, token: str):
             self.end_headers()
             self.wfile.write(cuerpo)
 
-        def _archivo(self, ruta: Path, tipo: str, cache: str = "no-store"):
-            datos = ruta.read_bytes()
+        def _archivo(self, ruta: Path, tipo: str, cache: str = "no-store", datos: bytes | None = None):
+            self._descartar_cuerpo()
+            datos = ruta.read_bytes() if datos is None else datos
             self.send_response(200)
             self.send_header("Content-Type", tipo)
             self.send_header("Content-Length", str(len(datos)))
@@ -140,10 +167,12 @@ def _manejador(api, fotos_dir: Path, ui_dir: Path, token: str):
             except ValueError:
                 largo = 0
             if largo <= 0 or largo > maximo:
-                return None
+                return None   # _json lo bota (o cierra la conexión si es enorme)
+            self._cuerpo_leido = True
             return self.rfile.read(largo)
 
         def do_OPTIONS(self):
+            self._descartar_cuerpo()
             self.send_response(204)
             self._cors()
             self.send_header("Content-Length", "0")
@@ -156,6 +185,10 @@ def _manejador(api, fotos_dir: Path, ui_dir: Path, token: str):
             if u.path in ("/", "/m"):
                 # el QR viejo abre la página de antes (con su aviso); todo lo demás, la app nueva
                 return self._archivo(pagina_vieja if self._legado(q) else pagina, "text/html; charset=utf-8", "no-cache")
+            if u.path == "/sw.js" and (ui_dir / "celular" / "sw.js").is_file():
+                # la versión de la app va adentro: al actualizar el PC, el celular baja la app nueva completa
+                texto = (ui_dir / "celular" / "sw.js").read_text(encoding="utf-8").replace("__VERSION__", version())
+                return self._archivo(ui_dir / "celular" / "sw.js", "text/javascript; charset=utf-8", "no-cache", texto.encode())
             if u.path in ARCHIVOS:
                 nombre, tipo, cache = ARCHIVOS[u.path]
                 if (ui_dir / nombre).is_file():
@@ -168,6 +201,8 @@ def _manejador(api, fotos_dir: Path, ui_dir: Path, token: str):
                 if NOMBRE_FOTO.match(nombre) and ruta.is_file():
                     return self._archivo(ruta, "image/jpeg", "private, max-age=31536000, immutable")
                 return self._json(404, {"ok": False, "error": "No encontrado"})
+            if u.path == "/api/v1/hola":   # público: «¿hay un SCMoviltec aquí?» (una sola app abierta, el celular)
+                return self._json(200, {"app": "scmoviltec", "version": version()})
             if u.path.startswith("/api/v1/"):
                 return self._get_v1(u.path, q)
             if u.path.startswith("/api/"):
@@ -202,7 +237,8 @@ def _manejador(api, fotos_dir: Path, ui_dir: Path, token: str):
                 "/api/v1/facturas": api.movil_facturas,
                 "/api/v1/deudas": api.deudas_lista,
                 "/api/v1/avisos": lambda: api.movil_avisos(rol),
-                "/api/v1/pulso": lambda: {"version": api.cambios_ventas, "pedido": api.estado_pedido(), "tema": api.preferencias().get("tema") or ""},
+                "/api/v1/pulso": lambda: {"version": api.cambios_ventas, "pedido": api.estado_pedido(), "tema": api.preferencias().get("tema") or "",
+                                         "app": version()},
                 "/api/v1/negocio": api.negocio,
                 "/api/v1/resumen": lambda: api.resumen_contrato(p("periodo", "dia"), p("fecha"), rol),
             }
@@ -217,19 +253,30 @@ def _manejador(api, fotos_dir: Path, ui_dir: Path, token: str):
             q = parse_qs(u.query)
             if u.path == "/api/v1/emparejar":
                 return self._emparejar()
+            if u.path == "/api/v1/emparejar/elegir":
+                return self._emparejar(elegir=True)
             if u.path.startswith("/api/v1/"):
                 return self._post_v1(u.path, q)
             return self._post_viejo(u.path, q)
 
-        def _emparejar(self):
+        def _emparejar(self, elegir: bool = False):
+            """Canjea el código. `anterior` = la llave que ya tenía este celular (si sigue sirviendo, es el
+            mismo celular: no se duplica). `dispositivo` = el que eligió en «Este celular ya estaba conectado».
+            Con `elegir`, solo lista los celulares de ese rol para elegir (el código no se gasta)."""
             if intentos.bloqueado(self.ip):
                 return self._json(429, {"ok": False, "error": "Demasiados intentos. Espera un minuto y vuelve a escanear el código."})
             cuerpo = self._cuerpo(4096)
             try:
-                codigo = str(json.loads(cuerpo or b"{}").get("codigo") or "")
-            except (ValueError, AttributeError):
-                codigo = ""
-            r = api.emparejar(codigo, self.ip)
+                d = json.loads(cuerpo or b"{}")
+                if not isinstance(d, dict):
+                    raise ValueError
+            except ValueError:
+                d = {}
+            codigo = str(d.get("codigo") or "")
+            if elegir:
+                r = api.celulares_elegibles(codigo)
+            else:
+                r = api.emparejar(codigo, self.ip, anterior=str(d.get("anterior") or ""), dispositivo=d.get("dispositivo"))
             if not r.get("ok"):
                 intentos.fallo(self.ip)
                 return self._json(400, r)
@@ -342,8 +389,22 @@ class _ServidorHTTPS(_Servidor):
 _estado = {"servidores": []}   # el manejador y los servidores ya abiertos
 
 
-def _abrir(clase, manejador, puerto_pref):
-    for puerto in range(puerto_pref, puerto_pref + 10):
+def _abrir(clase, manejador, puerto_pref, esperar: float = 0):
+    """Abre el puerto de siempre. Si está ocupado, espera hasta `esperar` segundos a que se libere
+    (la app anterior se está cerrando); solo entonces prueba los siguientes."""
+    limite = time.monotonic() + esperar
+    while True:
+        try:
+            srv = clase(("0.0.0.0", puerto_pref), manejador)
+        except OSError:
+            if time.monotonic() >= limite:
+                break
+            time.sleep(0.5)
+            continue
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        _estado["servidores"].append(srv)
+        return srv, puerto_pref
+    for puerto in range(puerto_pref + 1, puerto_pref + 10):
         try:
             srv = clase(("0.0.0.0", puerto), manejador)
         except OSError:
@@ -362,16 +423,16 @@ def detener():
     _estado.update(servidores=[], https=None, puerto_https=None, manejador=None)
 
 
-def iniciar(api, fotos_dir: Path, ui_dir: Path, token: str, puerto_pref: int = 8765):
+def iniciar(api, fotos_dir: Path, ui_dir: Path, token: str, puerto_pref: int = PUERTO, esperar: float = 0):
     """Arranca el servidor del Wi-Fi en un hilo. Devuelve el puerto usado (o None si falla)."""
     manejador = _manejador(api, fotos_dir, ui_dir, token)
-    srv, puerto = _abrir(_Servidor, manejador, puerto_pref)
+    srv, puerto = _abrir(_Servidor, manejador, puerto_pref, esperar)
     if srv:
         _estado["manejador"] = manejador
     return puerto
 
 
-def iniciar_https(api, crt: Path, key: Path, puerto_pref: int = 9765):
+def iniciar_https(api, crt: Path, key: Path, puerto_pref: int = PUERTO_HTTPS, esperar: float = 10):
     """Abre (o actualiza el certificado de) la dirección HTTPS para los celulares de lejos (Tailscale)."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -382,7 +443,7 @@ def iniciar_https(api, crt: Path, key: Path, puerto_pref: int = 9765):
     if not _estado.get("manejador"):
         raise ValueError("el servidor del Wi-Fi no está abierto")
     clase = type("ServidorHTTPS", (_ServidorHTTPS,), {"contexto": ctx})
-    srv, puerto = _abrir(clase, _estado["manejador"], puerto_pref)
+    srv, puerto = _abrir(clase, _estado["manejador"], puerto_pref, esperar)
     if not srv:
         raise OSError("puertos ocupados")
     _estado["https"], _estado["puerto_https"] = srv, puerto

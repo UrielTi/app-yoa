@@ -23,6 +23,7 @@ async function pintarCelulares() {
     : '<li class="meta vacio-cel">Todavía no hay celulares conectados.</li>';
   ponerIconos($("#cel-lista"));
   pintarRemoto(d.remoto);
+  pintarEnergia(d.energia);
   if (document.activeElement !== $("#cel-negocio")) $("#cel-negocio").value = d.negocio.nombre;
 }
 
@@ -44,6 +45,22 @@ function pintarRemoto(r) {
   else html = `<p class="error-txt">${esc(r.error || "No se pudo abrir la dirección de lejos.")}</p>${pasos}`;
   $("#cel-remoto").innerHTML = html + '<button id="cel-remoto-btn" data-ico="refresh-cw">Revisar de nuevo</button>';
   ponerIconos($("#cel-remoto"));
+}
+
+function pintarEnergia(e) {
+  if (!e) return;
+  const tapa = e.tapa || {};
+  let html = e.enchufado
+    ? `<p class="ok-txt"><b>Listo:</b> mientras este PC esté enchufado y con la app abierta, Windows no lo dormirá. La pantalla sí se puede apagar.</p>`
+    : `<p class="aviso-txt"><b>Está con batería${e.bateria != null ? ` (${e.bateria} %)` : ""}.</b> Así el PC se puede dormir y los celulares se quedan sin datos. Enchúfalo para que siga atendiendo.</p>`;
+  if (tapa.hay_tapa) {
+    html += tapa.enchufado === "nada"
+      ? `<p class="meta">Cerrar la tapa no lo duerme (enchufado).</p>`
+      : `<p class="aviso-txt">Si cierras la tapa, el PC se va a <b>${esc({ dormir: "dormir", hibernar: "hibernar", apagar: "apagar" }[tapa.enchufado] || tapa.enchufado)}</b> y los celulares no reciben nada.</p>
+         <button id="cel-tapa-btn" data-ico="check">Que cerrar la tapa no lo duerma (enchufado)</button>`;
+  }
+  $("#cel-energia").innerHTML = html;
+  ponerIconos($("#cel-energia"));
 }
 
 function celCerrarCodigo() {
@@ -69,7 +86,7 @@ async function celNuevoCodigo(e) {
   $("#cel-cod-quien").textContent = `${r.nombre} (${r.rol_txt})`;
   $("#cel-cod").textContent = r.codigo.replace(/(\d{3})(\d{3})/, "$1 $2");
   $("#cel-lejos-zona").hidden = !r.qr_lejos;
-  $("#cel-lejos").checked = false;
+  $("#cel-lejos").checked = !!r.qr_lejos && r.rol === "dueno";   // el dueño suele tener Tailscale: la dirección que no cambia
   celMostrarQR();
   clearInterval(CEL.timer);
   CEL.timer = setInterval(async () => {
@@ -112,6 +129,12 @@ function enlazarCelulares() {
       const r = await api.celular_desconectar(c.id);
       r.ok ? aviso(`Se desconectó el celular de ${c.nombre}`) : aviso(r.error, true);
       return pintarCelulares();
+    }
+    if (e.target.closest("#cel-tapa-btn")) {
+      if (!confirm("¿Cambiar la configuración de energía de Windows?\n\nEnchufado, cerrar la tapa no hará nada: el PC sigue prendido y atendiendo a los celulares. Con batería sigue igual que antes.")) return;
+      const r = await api.energia_tapa_nada();
+      r.ok ? aviso("Listo: enchufado, cerrar la tapa ya no duerme el PC") : aviso(r.error || "No se pudo cambiar", true);
+      return pintarEnergia(await api.energia_estado());
     }
     if (e.target.closest("#cel-remoto-btn")) {
       $("#cel-remoto").innerHTML = '<p class="meta">Revisando Tailscale…</p>';
