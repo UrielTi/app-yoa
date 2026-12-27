@@ -32,7 +32,7 @@ import servidor
 import tailscale
 
 APP_NAME = "SCMoviltec · Ventas e inventario"
-VERSION = "1.8.1"
+VERSION = "1.8.2"
 # "usuario/repositorio" público en GitHub donde se publican los Releases con el .exe.
 # Vacío = el actualizador queda apagado.
 GITHUB_REPO = "UrielTi/app-yoa"

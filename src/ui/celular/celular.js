@@ -176,7 +176,13 @@ function desemparejar(motivo) {
   $("#par-msg").textContent = motivo || "";
 }
 
-const postJSON = async (ruta, datos) => (await fetch(ruta, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(datos) })).json();
+/** POST para emparejar, con tiempo límite: si la dirección del QR no llega al PC (otro Wi-Fi, Tailscale apagado),
+ * se avisa en 15 s en vez de quedarse «Conectando…» para siempre. */
+async function postJSON(ruta, datos) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 15000);
+  try { return await (await fetch(ruta, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(datos), signal: ctl.signal })).json(); }
+  finally { clearTimeout(t); }
+}
 
 /** Canjea el código. Si este celular ya tenía llave, la manda: el PC lo reconoce y no queda repetido.
  * Si no la tiene (borraron los datos del navegador, otra dirección…), pregunta si ya estaba conectado. */
@@ -194,11 +200,15 @@ async function emparejar(codigo, dispositivo) {
     const r = await postJSON("/api/v1/emparejar", { codigo, anterior, dispositivo: dispositivo || null });
     if (!r.ok) { $("#par-msg").textContent = r.error; return; }
     S.token = r.token; localStorage.setItem("sc.token", r.token);
-    localStorage.removeItem("sc.yo"); S.yo = null;   // nombre y rol pueden haber cambiado: se piden de nuevo
+    localStorage.removeItem("sc.yo"); S.yo = null; $("#par-msg").textContent = "";   // nombre y rol pueden haber cambiado: se piden de nuevo
     await arrancar();
     aviso(r.reanudado ? `✓ Listo, ${r.dispositivo.nombre}: este celular sigue conectado como ${r.dispositivo.rol_txt}`
       : `✓ Listo, ${r.dispositivo.nombre}: este celular quedó conectado como ${r.dispositivo.rol_txt}`);
-  } catch { $("#par-msg").textContent = "No se pudo hablar con el PC. ¿Estás en el Wi-Fi de la tienda y la app está abierta en el PC?"; }
+  } catch {
+    $("#par-msg").textContent = location.protocol === "https:"
+      ? "No se pudo hablar con el PC. Revisa que Tailscale esté prendido en este celular y que la app esté abierta en el PC."
+      : "No se pudo hablar con el PC. Este código es para el Wi-Fi de la tienda: conéctate a ese Wi-Fi, o en el PC marca «Este celular tiene Tailscale» y escanea de nuevo.";
+  }
   finally { $("#par-ok").disabled = false; }
 }
 
