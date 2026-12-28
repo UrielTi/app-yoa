@@ -507,6 +507,44 @@ function rFormProducto(p = {}) {
 }
 
 /* ---------------------------------------------------------------- VENTAS POR DÍA (data-t="registro"): bitácora por día */
+// Tocar «Efectivo» o «Transferencias» deja en «Ventas» solo las de ese pago; «Total vendido» las vuelve a mostrar todas.
+const metodoDe = (v) => v.metodo_pago || "Efectivo";
+const pasaFiltro = (metodo, filtro) => filtro === "efectivo" ? metodo === "Efectivo"
+  : filtro === "transferencias" ? metodo !== "Efectivo" && metodo !== "Apartado" : true;
+
+function rVentasDiaHTML(d) {
+  const f = (R.regFiltro ||= {})[d.fecha] || "todas";
+  const ok = (v) => f === "todas" || (!v.anulada && pasaFiltro(metodoDe(v), f));
+  const html = d.ventas.filter(ok).map((v) => rVentaHTML(v)).join("") + d.principales.filter(ok).map(rVentaPrincipalHTML).join("");
+  const abonos = d.abonos.filter((b) => pasaFiltro(b.metodo, f));
+  const nombre = { efectivo: "en efectivo", transferencias: "por transferencia" }[f];
+  return (nombre ? `<p class="meta filtro-txt">Solo las pagadas ${nombre} · <button class="link" data-filtro-dia="${d.fecha}" data-filtro="todas">ver todas</button></p>` : "")
+    + (html ? `<ul class="lista historial">${html}</ul>` : `<p class="meta">${nombre ? `Ninguna venta ${nombre} este día.` : "Ninguna este día."}</p>`)
+    + (abonos.length ? `<p class="meta dia-abonos">${ico("bookmark")} ${nombre ? "Y" : "Además"} ${pl(abonos.length, "abono")} de apartados: ${abonos.map((b) => `${esc(b.cliente)} ${dinero(b.monto)} (${esc(b.metodo)})`).join(" · ")}</p>` : "");
+}
+
+function rFiltrarDia(fecha, filtro) {
+  const d = (R.regDias || []).find((x) => x.fecha === fecha);
+  if (!d) return;
+  (R.regFiltro ||= {})[fecha] = filtro;
+  const panel = $(`#r-reg-dias [data-dia="${fecha}"]`);
+  panel.querySelectorAll(".dia-f").forEach((b) => b.classList.toggle("activo", b.dataset.filtro === filtro));
+  panel.querySelector(".r-ventas-dia").innerHTML = rVentasDiaHTML(d);
+  ponerIconos(panel);
+}
+
+// Caja (efectivo contado ese día) y Sobrante (ventas que no se anotaron: suma al total vendido)
+function rAnotarCaja(fecha, que) {
+  const d = (R.regDias || []).find((x) => x.fecha === fecha) || { fecha, caja: null, sobrante: 0 };
+  const caja = que === "caja", actual = caja ? d.caja : d.sobrante || null;
+  modal(`${caja ? "Caja" : "Sobrante"} · ${fechaLarga(fecha)}`,
+    campo("monto", caja ? "¿Cuánto efectivo había en la caja?" : "¿Cuánta plata sobró?", actual ?? "", "number", 'min="0" step="any" autocomplete="off" placeholder="Ej.: 150000"') +
+    `<p class="meta">${caja
+      ? `Solo se anota, para compararlo: ese día entraron ${dinero(d.efectivo || 0)} en efectivo por ventas.`
+      : "Plata de más por ventas que se olvidó anotar. <b>Se suma al total vendido</b> de ese día."} Déjalo vacío para borrarlo.</p>`,
+    (x) => { const n = numero(x.monto); return api.guardar_dia_caja(fecha, que, String(x.monto || "").trim() === "" ? "" : Number.isFinite(n) ? n : x.monto); });
+}
+
 async function rRegistro() {
   R.regFecha = R.regFecha || hoyISO();
   $("#r-reg-fecha").value = R.regFecha;
@@ -517,7 +555,7 @@ async function rRegistro() {
   $("#r-reg-dias").innerHTML = r.dias.length ? r.dias.map((d) => {
     const pp = d.por_pasar, falta = pp.productos + pp.ventas;
     return `
-    <div class="panel dia-reg">
+    <div class="panel dia-reg" data-dia="${d.fecha}">
       <div class="dia-cab"><b>${fechaLarga(d.fecha)}</b>
         <span class="meta">${pl(d.productos.length, "producto registrado", "productos registrados")}</span>
         ${falta ? `<button class="primario dia-pasar" data-pasar-dia="${d.fecha}" data-ico="arrow-right" title="Pasa lo de este día al inventario principal">
@@ -525,20 +563,22 @@ async function rRegistro() {
           : (d.productos.length || d.ventas.length) ? '<span class="chip ok dia-ok">Todo pasado al inventario ✓</span>' : ""}</div>
       <div class="dia-cols">
         <div><span>Ventas</span><b>${d.n_ventas}</b></div>
-        <div><span>Efectivo</span><b>${dinero(d.efectivo)}</b></div>
-        <div><span>Transferencias</span><b>${dinero(d.transferencias)}</b></div>
-        <div><span>Total vendido</span><b>${dinero(d.total)}</b></div>
+        ${[["efectivo", "Efectivo", dinero(d.efectivo), "Ver solo las ventas en efectivo"],
+           ["transferencias", "Transferencias", dinero(d.transferencias), "Ver solo las ventas por transferencia"],
+           ["todas", "Total vendido", dinero(d.total) + (d.sobrante ? `<small>incluye sobrante ${dinero(d.sobrante)}</small>` : ""), "Ver todas las ventas"]]
+          .map(([f, t, v, tip]) => `<button class="dia-f ${((R.regFiltro || {})[d.fecha] || "todas") === f ? "activo" : ""}" data-filtro-dia="${d.fecha}" data-filtro="${f}" title="${tip}"><span>${t}</span><b>${v}</b></button>`).join("")}
         <div class="gasto ${d.gastado ? "" : "sin"}"><span>Gastos</span><b>${d.gastado ? "−" + dinero(d.gastado) : dinero(0)}</b></div>
+        <button class="dia-anotar ${d.caja == null ? "sin" : ""}" data-caja-dia="${d.fecha}" data-campo="caja" title="Anotar cuánto efectivo había en la caja"><span>Caja</span><b>${d.caja == null ? "Anotar" : dinero(d.caja)}</b></button>
+        <button class="dia-anotar ${d.sobrante ? "" : "sin"}" data-caja-dia="${d.fecha}" data-campo="sobrante" title="Plata de más por ventas que no se anotaron (se suma al total vendido)"><span>Sobrante</span><b>${d.sobrante ? "+" + dinero(d.sobrante) : "Anotar"}</b></button>
         <div class="tot"><span>Queda del día</span><b>${dinero(d.queda)}</b></div>
       </div>
       ${d.gastos.length ? `<p class="meta dia-abonos">${ico("wallet")} Gastos: ${d.gastos.map((g) => `${esc(g.concepto)} ${dinero(g.monto)} (${esc(g.metodo)})`).join(" · ")}</p>` : ""}
-      ${d.abonos.length ? `<p class="meta dia-abonos">${ico("bookmark")} Incluye ${pl(d.abonos.length, "abono")} de apartados: ${d.abonos.map((b) => `${esc(b.cliente)} ${dinero(b.monto)} (${esc(b.metodo)})`).join(" · ")}</p>` : ""}
       <div class="grid2 r-dia">
         <div><h3>Registrados</h3>${d.productos.length ? `<ul class="lista">${d.productos.map((p) => `<li>
             <span><span class="meta">${hora(p.creado)}</span> ${esc(p.nombre)}${p.activo ? "" : ' <span class="meta">· quitado</span>'}</span>
             <span>${dinero(p.precio)} ${p.extraido ? '<span class="chip ok">en inventario</span>' : '<span class="chip pendiente">por pasar</span>'}</span></li>`).join("")}</ul>`
           : '<p class="meta">Ninguno este día.</p>'}</div>
-        <div><h3>Ventas</h3>${d.ventas.length || d.principales.length ? `<ul class="lista historial">${d.ventas.map((v) => rVentaHTML(v)).join("")}${d.principales.map(rVentaPrincipalHTML).join("")}</ul>` : '<p class="meta">Ninguna este día.</p>'}</div>
+        <div><h3>Ventas</h3><div class="r-ventas-dia">${rVentasDiaHTML(d)}</div></div>
       </div>
     </div>`; }).join("")
     : `<div class="panel"><p class="vacio">No hubo movimientos en Rápido en este periodo.</p></div>`;
@@ -899,7 +939,11 @@ function enlazarRapido() {
   $("#r-desc-monto").addEventListener("input", rPintarTotal);
   $("#r-cobrar").onclick = rCobrar;
   $("#r-apartar").onclick = rApartar;
-  $("#r-reg-dias").addEventListener("click", (e) => { const b = e.target.closest("[data-pasar-dia]"); if (b) rPasarDia(b.dataset.pasarDia); });
+  $("#r-reg-dias").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pasar-dia]"); if (b) return rPasarDia(b.dataset.pasarDia);
+    const f = e.target.closest("[data-filtro-dia]"); if (f) return rFiltrarDia(f.dataset.filtroDia, f.dataset.filtro);
+    const c = e.target.closest("[data-caja-dia]"); if (c) return rAnotarCaja(c.dataset.cajaDia, c.dataset.campo);
+  });
 
   // registrar (con corrector)
   $("#r-form-reg").addEventListener("submit", (e) => { e.preventDefault(); rRegistrar(e.submitter?.value === "vender"); });

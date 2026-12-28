@@ -212,6 +212,30 @@ class TestNuevo(Base):
         dia = self.api.rapido_registro("dia")["dias"][0]
         self.assertEqual((dia["gastado"], dia["queda"]), (3000, -3000))
 
+    def test_caja_y_sobrante_del_dia(self):
+        hoy = app.dt.date.today().isoformat()
+        rid = self.api.rapido_guardar_producto({"nombre": "Estuche prueba", "precio": 20000})["id"]
+        for metodo in ("Efectivo", "Nequi"):
+            self.assertTrue(self.api.rapido_registrar_venta([{"origen": "rapido", "id": rid, "cantidad": 1, "precio": 20000}], metodo)["ok"])
+        self.api.crear_gasto("Almuerzo", 5000)
+        self.assertTrue(self.api.guardar_dia_caja(hoy, "caja", 130000)["ok"])
+        self.assertTrue(self.api.guardar_dia_caja(hoy, "sobrante", "3.000")["ok"], "con punto de miles")
+        d = self.api.rapido_registro("dia")["dias"][0]
+        self.assertEqual((d["efectivo"], d["transferencias"], d["sobrante"], d["caja"]), (20000, 20000, 3000, 130000))
+        self.assertEqual((d["total"], d["queda"]), (43000, 38000), "el sobrante suma al total vendido; la caja solo se anota")
+        self.assertTrue(self.api.guardar_dia_caja(hoy, "sobrante", "")["ok"])
+        self.assertTrue(self.api.guardar_dia_caja(hoy, "caja", None)["ok"])
+        d = self.api.rapido_registro("dia")["dias"][0]
+        self.assertEqual((d["total"], d["caja"], d["sobrante"]), (40000, None, 0), "vacío = se borra")
+        ayer = (app.dt.date.today() - app.dt.timedelta(days=1)).isoformat()
+        self.assertTrue(self.api.guardar_dia_caja(ayer, "caja", 80000)["ok"])
+        self.assertEqual(self.api.rapido_registro("dia", ayer)["dias"][0]["caja"], 80000, "un día sin ventas también aparece")
+        manana = (app.dt.date.today() + app.dt.timedelta(days=1)).isoformat()
+        self.assertFalse(self.api.guardar_dia_caja(manana, "caja", 1)["ok"])
+        self.assertFalse(self.api.guardar_dia_caja(hoy, "caja", -5)["ok"])
+        self.assertFalse(self.api.guardar_dia_caja(hoy, "caja", "abc")["ok"])
+        self.assertFalse(self.api.guardar_dia_caja(hoy, "otra", 1)["ok"])
+
     def test_anotaciones(self):
         self.assertIn("producto", self.api.guardar_anotacion({"producto": "", "modelos": "A16"})["error"])
         self.api.guardar_anotacion({"producto": "Vidrio A15", "modelos": "A16, A17", "sirve": 1})

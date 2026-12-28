@@ -32,7 +32,7 @@ import servidor
 import tailscale
 
 APP_NAME = "SCMoviltec · Ventas e inventario"
-VERSION = "1.8.2"
+VERSION = "1.8.3"
 # "usuario/repositorio" público en GitHub donde se publican los Releases con el .exe.
 # Vacío = el actualizador queda apagado.
 GITHUB_REPO = "UrielTi/app-yoa"
@@ -376,6 +376,16 @@ CREATE TABLE IF NOT EXISTS celular_llaves ( -- llaves extra de un celular que ya
     token_hash     TEXT PRIMARY KEY,        -- SHA-256, igual que dispositivos.token_hash
     dispositivo_id INTEGER NOT NULL,
     creado         TEXT NOT NULL
+);
+"""
+# Ventas por día: cuánto efectivo había en caja y lo que sobró (ventas que se olvidó anotar; suma al total vendido)
+ESQUEMA_CAJA = """
+CREATE TABLE IF NOT EXISTS dia_caja (
+    fecha       TEXT PRIMARY KEY,           -- AAAA-MM-DD
+    caja        REAL,                       -- efectivo contado en caja ese día (NULL = no se anotó)
+    sobrante    REAL NOT NULL DEFAULT 0,    -- plata de más por ventas que no se anotaron: suma al total vendido
+    actualizado TEXT,
+    quien       TEXT DEFAULT ''
 );
 """
 # columnas «quién lo hizo» que se agregan a tablas que ya existen
@@ -797,6 +807,7 @@ class Api:
             con.executescript(ESQUEMA_EXTRA)
             con.executescript(ESQUEMA_DEUDAS)
             con.executescript(ESQUEMA_CELULARES)
+            con.executescript(ESQUEMA_CAJA)
             for tabla, col in COLUMNAS_DISPOSITIVO.items():
                 if col.split()[0] not in [r["name"] for r in con.execute(f"PRAGMA table_info({tabla})")]:
                     con.execute(f"ALTER TABLE {tabla} ADD COLUMN {col}")
@@ -2315,13 +2326,15 @@ class Api:
             pend_ventas = {r[0] for r in rc.execute("SELECT id FROM ventas WHERE anulada=0 AND principal_id IS NULL")}
             # productos rápidos sin pasar (con su fecha): las ventas de un día pueden usar productos registrados otro día
             sin_pasar = {r[0]: r[1] for r in rc.execute("SELECT id, creado FROM productos WHERE principal_id IS NULL")}
+            caja = filas(con.execute("SELECT fecha, caja, sobrante FROM dia_caja WHERE fecha >= ? AND fecha < ?",
+                                     (desde[:10], hasta[:10])))
         abonos = self._abonos_entre(desde, hasta)
         gastos = self.gastos_entre(desde, hasta)
         dias = {}
         def dia(f):
             return dias.setdefault(f[:10], {"fecha": f[:10], "productos": [], "ventas": [], "principales": [], "abonos": [],
                                             "total": 0.0, "n_ventas": 0, "efectivo": 0.0, "transferencias": 0.0,
-                                            "gastos": [], "gastado": 0.0,
+                                            "gastos": [], "gastado": 0.0, "caja": None, "sobrante": 0.0,
                                             "por_pasar": {"productos": 0, "ventas": 0}, "_prods": {}})
         def plata(d, monto, metodo):
             d["efectivo" if metodo == "Efectivo" else "transferencias"] += monto
@@ -2352,6 +2365,11 @@ class Api:
         for g in gastos:
             d = dia(g["fecha"]); d["gastos"].append(g)
             d["gastado"] += g["monto"]
+        for c in caja:
+            if c["caja"] is None and not c["sobrante"]:
+                continue
+            d = dia(c["fecha"])
+            d["caja"], d["sobrante"] = c["caja"], c["sobrante"] or 0.0
         for d in dias.values():
             prods = d.pop("_prods")
             d["por_pasar"]["productos"] = len(prods)
@@ -2359,10 +2377,41 @@ class Api:
             fechas = [f[:10] for f in prods.values()] + [d["fecha"]]
             d["por_pasar"].update(desde=min(fechas), hasta=max(fechas), ids=sorted(prods))
             d["efectivo"], d["transferencias"] = round(d["efectivo"], 2), round(d["transferencias"], 2)
-            d["total"] = round(d["efectivo"] + d["transferencias"], 2)
+            d["total"] = round(d["efectivo"] + d["transferencias"] + d["sobrante"], 2)   # el sobrante cuenta como vendido
             d["gastado"] = round(d["gastado"], 2)
             d["queda"] = round(d["total"] - d["gastado"], 2)   # lo que entró menos lo que se gastó
         return {"etiqueta": etiqueta, "desde": desde, "hasta": hasta, "dias": sorted(dias.values(), key=lambda d: d["fecha"], reverse=True)}
+
+    def guardar_dia_caja(self, fecha: str, campo: str, valor=None):
+        """Ventas por día: anota el efectivo que había en caja o el sobrante de ese día. Vacío = se borra."""
+        if campo not in ("caja", "sobrante"):
+            return {"ok": False, "error": "Campo inválido"}
+        try:
+            f = dt.date.fromisoformat(str(fecha)[:10])
+        except ValueError:
+            return {"ok": False, "error": "Fecha inválida"}
+        if f > dt.date.today():
+            return {"ok": False, "error": "No se puede anotar un día que todavía no llega"}
+        texto = "" if valor is None or isinstance(valor, bool) else str(valor).strip().replace("$", "").replace(" ", "")
+        if re.fullmatch(r"\d{1,3}([.,]\d{3})+", texto):   # 150.000 o 150,000 (miles)
+            texto = re.sub(r"[.,]", "", texto)
+        if texto == "":
+            monto = None
+        else:
+            try:
+                monto = float(texto.replace(",", "."))
+            except ValueError:
+                return {"ok": False, "error": "Escribe solo el número, por ejemplo 150000"}
+            if not (0 <= monto <= 1e9):
+                return {"ok": False, "error": "Revisa el monto"}
+        nombre = {"caja": "Caja", "sobrante": "Sobrante"}[campo]
+        with conectar() as con:
+            con.execute("INSERT OR IGNORE INTO dia_caja (fecha) VALUES (?)", (f.isoformat(),))
+            nuevo = monto if campo == "caja" else (monto or 0.0)
+            con.execute(f"UPDATE dia_caja SET {campo}=?, actualizado=?, quien=? WHERE fecha=?", (nuevo, ahora(), quien_txt(), f.isoformat()))
+            self._log("caja", f"{nombre} del {f.isoformat()}: " + (dinero_txt(monto) if monto is not None else "se borró"), "", con)
+        self.cambios_ventas += 1
+        return {"ok": True}
 
     # ---------- extraer lo rápido al inventario principal
     @staticmethod
