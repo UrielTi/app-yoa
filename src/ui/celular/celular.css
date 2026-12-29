@@ -131,6 +131,10 @@ main.entra ul.lista li:nth-child(n+5) { animation-delay: .16s; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .chip { display: inline-flex; gap: 6px; align-items: center; padding: 4px 11px; border-radius: 99px; font-size: 13.5px; background: var(--hover); color: var(--t2); }
 .chip b { color: var(--t); }
+.chip.con-sob { flex-wrap: wrap; row-gap: 0; }
+.chip small, .kpi small { display: block; font-size: 11.5px; color: var(--t2); }
+.chip small { flex-basis: 100%; }
+.sob-nota { display: block; margin-top: 8px; }
 .barra-av { height: 10px; border-radius: 99px; background: var(--hover); overflow: hidden; margin: 10px 0 6px; }
 .barra-av i { display: block; height: 100%; background: linear-gradient(90deg, var(--a), var(--a2)); border-radius: 99px; animation: crece .9s var(--curva) both; transform-origin: left; }
 @keyframes crece { from { transform: scaleX(0); } }

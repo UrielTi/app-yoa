@@ -228,6 +228,12 @@ class TestNuevo(Base):
         d = self.api.rapido_registro("dia")["dias"][0]
         self.assertEqual((d["efectivo"], d["transferencias"], d["sobrante_efectivo"], d["sobrante_cuenta"], d["sobrante"], d["total"]),
                          (23000, 30000, 3000, 10000, 13000, 53000), "el de la cuenta va a Transferencias; los dos al total")
+        self.assertTrue(self.api.guardar_dia_caja(hoy, "caja", 50000)["ok"])
+        h = self.api.movil_hoy("vendedora")
+        ef = next(m for m in h["por_metodo"] if m["metodo"] == "Efectivo")
+        self.assertEqual((h["vendido"], h["queda"], h["efectivo_caja"], h["caja"], ef["total"], ef["sobrante"]),
+                         (53000, 48000, 18000, 50000, 23000, 3000), "el celular ve lo mismo que Ventas por día")
+        self.assertIn({"metodo": "Sobrante en cuenta", "ventas": 0, "total": 10000, "sobrante": 10000}, h["por_metodo"])
         self.assertTrue(self.api.guardar_dia_caja(hoy, "sobrante_cuenta", "")["ok"])
         self.assertTrue(self.api.guardar_dia_caja(hoy, "sobrante", "")["ok"])
         self.assertTrue(self.api.guardar_dia_caja(hoy, "caja", None)["ok"])

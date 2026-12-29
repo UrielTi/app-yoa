@@ -4035,12 +4035,25 @@ Volver a [[Inicio]]
         t = self.resumen("dia", hoy)
         g = self.gastos_dia(hoy)
         tot = t["totales"]
-        efectivo = sum(m["total"] for m in t["por_metodo"] if m["metodo"] == "Efectivo")
+        with conectar() as con:   # lo anotado en Ventas por día: la caja contada y los sobrantes (suman a lo vendido)
+            c = con.execute("SELECT caja, sobrante, sobrante_cuenta FROM dia_caja WHERE fecha=?", (hoy,)).fetchone()
+        caja, s_ef, s_cu = (c["caja"], c["sobrante"] or 0, c["sobrante_cuenta"] or 0) if c else (None, 0, 0)
+        metodos = [{"metodo": m["metodo"], "ventas": m["ventas"], "total": round(m["total"])} for m in t["por_metodo"]]
+        if s_ef:
+            ef = next((m for m in metodos if m["metodo"] == "Efectivo"), None)
+            if not ef:
+                metodos.insert(0, ef := {"metodo": "Efectivo", "ventas": 0, "total": 0})
+            ef["total"] += round(s_ef); ef["sobrante"] = round(s_ef)
+        if s_cu:
+            metodos.append({"metodo": "Sobrante en cuenta", "ventas": 0, "total": round(s_cu), "sobrante": round(s_cu)})
+        efectivo = sum(m["total"] for m in t["por_metodo"] if m["metodo"] == "Efectivo") + s_ef
+        vendido = tot["total"] + s_ef + s_cu
         ultimas = [v for v in self.ventas_para_movil(25)["ventas"] if v["fecha"][:10] == hoy][:15]
-        return {"fecha": hoy, "vendido": round(tot["total"]), "ventas": tot["ventas"],
-                "por_metodo": [{"metodo": m["metodo"], "ventas": m["ventas"], "total": round(m["total"])} for m in t["por_metodo"]],
+        return {"fecha": hoy, "vendido": round(vendido), "ventas": tot["ventas"], "por_metodo": metodos,
+                "sobrante_efectivo": round(s_ef), "sobrante_cuenta": round(s_cu), "sobrante": round(s_ef + s_cu),
+                "caja": None if caja is None else round(caja),
                 "gastos": round(g["total"]), "gastos_lista": [{"concepto": x["concepto"], "monto": round(x["monto"]), "metodo": x["metodo"]} for x in g["gastos"]],
-                "queda": round(tot["total"] - g["total"]), "efectivo_caja": round(efectivo - g["efectivo"]),
+                "queda": round(vendido - g["total"]), "efectivo_caja": round(efectivo - g["efectivo"]),
                 "ganancia": round(tot["ganancia"]) if rol == "dueno" else None,
                 "ultimas": [{k: v[k] for k in ("origen", "clave", "id", "fecha", "total", "metodo", "anulada", "comprobante", "items", "quien")}
                             for v in ultimas]}

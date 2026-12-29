@@ -320,12 +320,16 @@ async function vistaHoy() {
   $("#vista").innerHTML = `
     <div class="tarjeta principal"><span class="meta">Vendido hoy · ${esc(fechaTxt(h.fecha))}</span>
       <div class="grande-num">${dinero(h.vendido)}</div><span class="meta">${h.ventas} venta${h.ventas === 1 ? "" : "s"}</span>
-      <div class="chips">${h.por_metodo.map((m) => `<span class="chip">${esc(m.metodo)} <b>${dinero(m.total)}</b></span>`).join("") || '<span class="meta">Todavía no hay ventas hoy.</span>'}</div></div>
+      <div class="chips">${h.por_metodo.map((m) => `<span class="chip ${m.sobrante ? "con-sob" : ""}">${esc(m.metodo)} <b>${dinero(m.total)}</b>${
+        m.sobrante && m.sobrante !== m.total ? `<small>incluye sobrante ${dinero(m.sobrante)}</small>` : ""}</span>`).join("") || '<span class="meta">Todavía no hay ventas hoy.</span>'}</div>
+      ${h.sobrante ? `<span class="meta sob-nota">Incluye sobrante ${dinero(h.sobrante)}</span>` : ""}</div>
     <div class="kpis">
       ${dueno ? `<div class="kpi"><span>Ganancia</span><b class="ok-t">${dinero(h.ganancia)}</b></div>` : ""}
       <div class="kpi"><span>Gastos</span><b>${dinero(h.gastos)}</b></div>
       <div class="kpi"><span>Queda (vendido − gastos)</span><b>${dinero(h.queda)}</b></div>
       <div class="kpi"><span>Efectivo en caja</span><b>${dinero(h.efectivo_caja)}</b></div>
+      ${h.sobrante ? `<div class="kpi"><span>Sobrante</span><b class="ok-t">+${dinero(h.sobrante)}</b><small>${[h.sobrante_efectivo && `${dinero(h.sobrante_efectivo)} efectivo`, h.sobrante_cuenta && `${dinero(h.sobrante_cuenta)} cuenta`].filter(Boolean).join(" · ")}</small></div>` : ""}
+      ${h.caja != null ? `<div class="kpi"><span>Caja (anotada)</span><b>${dinero(h.caja)}</b><small>${h.caja === h.efectivo_caja ? "cuadra ✓" : h.caja > h.efectivo_caja ? `sobran ${dinero(h.caja - h.efectivo_caja)}` : `faltan ${dinero(h.efectivo_caja - h.caja)}`}</small></div>` : ""}
     </div>
     ${h.gastos_lista.length ? `<h3>Gastos de hoy</h3><ul class="lista">${h.gastos_lista.map((g) => `<li><div class="n"><b>${esc(g.concepto)}</b><span>${esc(g.metodo)}</span></div><div class="der">${dinero(g.monto)}</div></li>`).join("")}</ul>` : ""}
     <h3>Últimas ventas</h3>
