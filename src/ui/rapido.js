@@ -517,9 +517,12 @@ function rVentasDiaHTML(d) {
   const ok = (v) => f === "todas" || (!v.anulada && pasaFiltro(metodoDe(v), f));
   const html = d.ventas.filter(ok).map((v) => rVentaHTML(v)).join("") + d.principales.filter(ok).map(rVentaPrincipalHTML).join("");
   const abonos = d.abonos.filter((b) => pasaFiltro(b.metodo, f));
+  const sob = [f !== "transferencias" && d.sobrante_efectivo && `${dinero(d.sobrante_efectivo)} en efectivo`,
+               f !== "efectivo" && d.sobrante_cuenta && `${dinero(d.sobrante_cuenta)} en la cuenta`].filter(Boolean);
   const nombre = { efectivo: "en efectivo", transferencias: "por transferencia" }[f];
   return (nombre ? `<p class="meta filtro-txt">Solo las pagadas ${nombre} · <button class="link" data-filtro-dia="${d.fecha}" data-filtro="todas">ver todas</button></p>` : "")
     + (html ? `<ul class="lista historial">${html}</ul>` : `<p class="meta">${nombre ? `Ninguna venta ${nombre} este día.` : "Ninguna este día."}</p>`)
+    + (sob.length ? `<p class="meta dia-abonos">${ico("plus")} Sobrante: ${sob.join(" · ")}</p>` : "")
     + (abonos.length ? `<p class="meta dia-abonos">${ico("bookmark")} ${nombre ? "Y" : "Además"} ${pl(abonos.length, "abono")} de apartados: ${abonos.map((b) => `${esc(b.cliente)} ${dinero(b.monto)} (${esc(b.metodo)})`).join(" · ")}</p>` : "");
 }
 
@@ -535,14 +538,20 @@ function rFiltrarDia(fecha, filtro) {
 
 // Caja (efectivo contado ese día) y Sobrante (ventas que no se anotaron: suma al total vendido)
 function rAnotarCaja(fecha, que) {
-  const d = (R.regDias || []).find((x) => x.fecha === fecha) || { fecha, caja: null, sobrante: 0 };
-  const caja = que === "caja", actual = caja ? d.caja : d.sobrante || null;
-  modal(`${caja ? "Caja" : "Sobrante"} · ${fechaLarga(fecha)}`,
-    campo("monto", caja ? "¿Cuánto efectivo había en la caja?" : "¿Cuánta plata sobró?", actual ?? "", "number", 'min="0" step="any" autocomplete="off" placeholder="Ej.: 150000"') +
-    `<p class="meta">${caja
-      ? `Solo se anota, para compararlo: ese día entraron ${dinero(d.efectivo || 0)} en efectivo por ventas.`
-      : "Plata de más por ventas que se olvidó anotar. <b>Se suma al total vendido</b> de ese día."} Déjalo vacío para borrarlo.</p>`,
-    (x) => { const n = numero(x.monto); return api.guardar_dia_caja(fecha, que, String(x.monto || "").trim() === "" ? "" : Number.isFinite(n) ? n : x.monto); });
+  const d = (R.regDias || []).find((x) => x.fecha === fecha) || { fecha, caja: null, efectivo: 0, sobrante_efectivo: 0, sobrante_cuenta: 0 };
+  const monto = (v) => { const t = String(v || "").trim(), n = numero(t); return t === "" ? "" : Number.isFinite(n) ? n : t; };
+  if (que === "caja") return modal(`Caja · ${fechaLarga(fecha)}`,
+    campo("monto", "¿Cuánto efectivo había en la caja?", d.caja ?? "", "number", 'min="0" step="any" autocomplete="off" placeholder="Ej.: 150000"') +
+    `<p class="meta">Solo se anota, para compararlo: ese día entraron ${dinero(d.efectivo || 0)} en efectivo. Déjalo vacío para borrarlo.</p>`,
+    (x) => api.guardar_dia_caja(fecha, "caja", monto(x.monto)));
+  modal(`Sobrante · ${fechaLarga(fecha)}`,
+    `<div class="campos2">${campo("efectivo", "Sobró en efectivo", d.sobrante_efectivo || "", "number", 'min="0" step="any" autocomplete="off" placeholder="Ej.: 5000"')}${
+      campo("cuenta", "Sobró en la cuenta bancaria", d.sobrante_cuenta || "", "number", 'min="0" step="any" autocomplete="off" placeholder="Ej.: 20000"')}</div>` +
+    `<p class="meta">Plata de más por ventas que se olvidó anotar. La de efectivo se suma a <b>Efectivo</b>, la de la cuenta a <b>Transferencias</b>, y las dos al <b>Total vendido</b>. Deja vacío lo que no sobró.</p>`,
+    async (x) => {
+      const a = await api.guardar_dia_caja(fecha, "sobrante", monto(x.efectivo));
+      return a.ok ? api.guardar_dia_caja(fecha, "sobrante_cuenta", monto(x.cuenta)) : a;
+    });
 }
 
 async function rRegistro() {
@@ -563,13 +572,14 @@ async function rRegistro() {
           : (d.productos.length || d.ventas.length) ? '<span class="chip ok dia-ok">Todo pasado al inventario ✓</span>' : ""}</div>
       <div class="dia-cols">
         <div><span>Ventas</span><b>${d.n_ventas}</b></div>
-        ${[["efectivo", "Efectivo", dinero(d.efectivo), "Ver solo las ventas en efectivo"],
-           ["transferencias", "Transferencias", dinero(d.transferencias), "Ver solo las ventas por transferencia"],
+        ${[["efectivo", "Efectivo", dinero(d.efectivo) + (d.sobrante_efectivo ? `<small>incluye sobrante ${dinero(d.sobrante_efectivo)}</small>` : ""), "Ver solo las ventas en efectivo"],
+           ["transferencias", "Transferencias", dinero(d.transferencias) + (d.sobrante_cuenta ? `<small>incluye sobrante ${dinero(d.sobrante_cuenta)}</small>` : ""), "Ver solo las ventas por transferencia"],
            ["todas", "Total vendido", dinero(d.total) + (d.sobrante ? `<small>incluye sobrante ${dinero(d.sobrante)}</small>` : ""), "Ver todas las ventas"]]
           .map(([f, t, v, tip]) => `<button class="dia-f ${((R.regFiltro || {})[d.fecha] || "todas") === f ? "activo" : ""}" data-filtro-dia="${d.fecha}" data-filtro="${f}" title="${tip}"><span>${t}</span><b>${v}</b></button>`).join("")}
         <div class="gasto ${d.gastado ? "" : "sin"}"><span>Gastos</span><b>${d.gastado ? "−" + dinero(d.gastado) : dinero(0)}</b></div>
         <button class="dia-anotar ${d.caja == null ? "sin" : ""}" data-caja-dia="${d.fecha}" data-campo="caja" title="Anotar cuánto efectivo había en la caja"><span>Caja</span><b>${d.caja == null ? "Anotar" : dinero(d.caja)}</b></button>
-        <button class="dia-anotar ${d.sobrante ? "" : "sin"}" data-caja-dia="${d.fecha}" data-campo="sobrante" title="Plata de más por ventas que no se anotaron (se suma al total vendido)"><span>Sobrante</span><b>${d.sobrante ? "+" + dinero(d.sobrante) : "Anotar"}</b></button>
+        <button class="dia-anotar ${d.sobrante ? "" : "sin"}" data-caja-dia="${d.fecha}" data-campo="sobrante" title="Plata de más por ventas que no se anotaron (se suma al total vendido)"><span>Sobrante</span><b>${d.sobrante ? "+" + dinero(d.sobrante) : "Anotar"}</b>${
+          d.sobrante ? `<small>${[d.sobrante_efectivo && `${dinero(d.sobrante_efectivo)} efectivo`, d.sobrante_cuenta && `${dinero(d.sobrante_cuenta)} cuenta`].filter(Boolean).join(" · ")}</small>` : ""}</button>
         <div class="tot"><span>Queda del día</span><b>${dinero(d.queda)}</b></div>
       </div>
       ${d.gastos.length ? `<p class="meta dia-abonos">${ico("wallet")} Gastos: ${d.gastos.map((g) => `${esc(g.concepto)} ${dinero(g.monto)} (${esc(g.metodo)})`).join(" · ")}</p>` : ""}

@@ -221,8 +221,14 @@ class TestNuevo(Base):
         self.assertTrue(self.api.guardar_dia_caja(hoy, "caja", 130000)["ok"])
         self.assertTrue(self.api.guardar_dia_caja(hoy, "sobrante", "3.000")["ok"], "con punto de miles")
         d = self.api.rapido_registro("dia")["dias"][0]
-        self.assertEqual((d["efectivo"], d["transferencias"], d["sobrante"], d["caja"]), (20000, 20000, 3000, 130000))
+        self.assertEqual((d["transferencias"], d["sobrante"], d["caja"]), (20000, 3000, 130000))
         self.assertEqual((d["total"], d["queda"]), (43000, 38000), "el sobrante suma al total vendido; la caja solo se anota")
+        self.assertEqual(d["efectivo"], 23000, "el sobrante en efectivo va a Efectivo")
+        self.assertTrue(self.api.guardar_dia_caja(hoy, "sobrante_cuenta", 10000)["ok"])
+        d = self.api.rapido_registro("dia")["dias"][0]
+        self.assertEqual((d["efectivo"], d["transferencias"], d["sobrante_efectivo"], d["sobrante_cuenta"], d["sobrante"], d["total"]),
+                         (23000, 30000, 3000, 10000, 13000, 53000), "el de la cuenta va a Transferencias; los dos al total")
+        self.assertTrue(self.api.guardar_dia_caja(hoy, "sobrante_cuenta", "")["ok"])
         self.assertTrue(self.api.guardar_dia_caja(hoy, "sobrante", "")["ok"])
         self.assertTrue(self.api.guardar_dia_caja(hoy, "caja", None)["ok"])
         d = self.api.rapido_registro("dia")["dias"][0]

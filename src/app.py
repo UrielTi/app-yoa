@@ -32,7 +32,7 @@ import servidor
 import tailscale
 
 APP_NAME = "SCMoviltec · Ventas e inventario"
-VERSION = "1.8.3"
+VERSION = "1.8.4"
 # "usuario/repositorio" público en GitHub donde se publican los Releases con el .exe.
 # Vacío = el actualizador queda apagado.
 GITHUB_REPO = "UrielTi/app-yoa"
@@ -383,7 +383,8 @@ ESQUEMA_CAJA = """
 CREATE TABLE IF NOT EXISTS dia_caja (
     fecha       TEXT PRIMARY KEY,           -- AAAA-MM-DD
     caja        REAL,                       -- efectivo contado en caja ese día (NULL = no se anotó)
-    sobrante    REAL NOT NULL DEFAULT 0,    -- plata de más por ventas que no se anotaron: suma al total vendido
+    sobrante    REAL NOT NULL DEFAULT 0,    -- plata de más en efectivo por ventas que no se anotaron: suma al efectivo y al total
+    sobrante_cuenta REAL NOT NULL DEFAULT 0, -- plata de más que apareció en la cuenta bancaria: suma a transferencias y al total
     actualizado TEXT,
     quien       TEXT DEFAULT ''
 );
@@ -808,6 +809,8 @@ class Api:
             con.executescript(ESQUEMA_DEUDAS)
             con.executescript(ESQUEMA_CELULARES)
             con.executescript(ESQUEMA_CAJA)
+            if "sobrante_cuenta" not in [r["name"] for r in con.execute("PRAGMA table_info(dia_caja)")]:   # creada en 1.8.3
+                con.execute("ALTER TABLE dia_caja ADD COLUMN sobrante_cuenta REAL NOT NULL DEFAULT 0")
             for tabla, col in COLUMNAS_DISPOSITIVO.items():
                 if col.split()[0] not in [r["name"] for r in con.execute(f"PRAGMA table_info({tabla})")]:
                     con.execute(f"ALTER TABLE {tabla} ADD COLUMN {col}")
@@ -2326,7 +2329,7 @@ class Api:
             pend_ventas = {r[0] for r in rc.execute("SELECT id FROM ventas WHERE anulada=0 AND principal_id IS NULL")}
             # productos rápidos sin pasar (con su fecha): las ventas de un día pueden usar productos registrados otro día
             sin_pasar = {r[0]: r[1] for r in rc.execute("SELECT id, creado FROM productos WHERE principal_id IS NULL")}
-            caja = filas(con.execute("SELECT fecha, caja, sobrante FROM dia_caja WHERE fecha >= ? AND fecha < ?",
+            caja = filas(con.execute("SELECT fecha, caja, sobrante, sobrante_cuenta FROM dia_caja WHERE fecha >= ? AND fecha < ?",
                                      (desde[:10], hasta[:10])))
         abonos = self._abonos_entre(desde, hasta)
         gastos = self.gastos_entre(desde, hasta)
@@ -2334,7 +2337,7 @@ class Api:
         def dia(f):
             return dias.setdefault(f[:10], {"fecha": f[:10], "productos": [], "ventas": [], "principales": [], "abonos": [],
                                             "total": 0.0, "n_ventas": 0, "efectivo": 0.0, "transferencias": 0.0,
-                                            "gastos": [], "gastado": 0.0, "caja": None, "sobrante": 0.0,
+                                            "gastos": [], "gastado": 0.0, "caja": None, "sobrante": 0.0, "sobrante_efectivo": 0.0, "sobrante_cuenta": 0.0,
                                             "por_pasar": {"productos": 0, "ventas": 0}, "_prods": {}})
         def plata(d, monto, metodo):
             d["efectivo" if metodo == "Efectivo" else "transferencias"] += monto
@@ -2366,10 +2369,13 @@ class Api:
             d = dia(g["fecha"]); d["gastos"].append(g)
             d["gastado"] += g["monto"]
         for c in caja:
-            if c["caja"] is None and not c["sobrante"]:
+            if c["caja"] is None and not c["sobrante"] and not c["sobrante_cuenta"]:
                 continue
             d = dia(c["fecha"])
-            d["caja"], d["sobrante"] = c["caja"], c["sobrante"] or 0.0
+            d["caja"] = c["caja"]
+            d["sobrante_efectivo"], d["sobrante_cuenta"] = c["sobrante"] or 0.0, c["sobrante_cuenta"] or 0.0
+            d["efectivo"] += d["sobrante_efectivo"]        # el sobrante en efectivo es efectivo del día
+            d["transferencias"] += d["sobrante_cuenta"]    # el de la cuenta bancaria, de transferencias
         for d in dias.values():
             prods = d.pop("_prods")
             d["por_pasar"]["productos"] = len(prods)
@@ -2377,14 +2383,15 @@ class Api:
             fechas = [f[:10] for f in prods.values()] + [d["fecha"]]
             d["por_pasar"].update(desde=min(fechas), hasta=max(fechas), ids=sorted(prods))
             d["efectivo"], d["transferencias"] = round(d["efectivo"], 2), round(d["transferencias"], 2)
-            d["total"] = round(d["efectivo"] + d["transferencias"] + d["sobrante"], 2)   # el sobrante cuenta como vendido
+            d["sobrante"] = round(d["sobrante_efectivo"] + d["sobrante_cuenta"], 2)
+            d["total"] = round(d["efectivo"] + d["transferencias"], 2)   # ya incluye los sobrantes: cuentan como vendido
             d["gastado"] = round(d["gastado"], 2)
             d["queda"] = round(d["total"] - d["gastado"], 2)   # lo que entró menos lo que se gastó
         return {"etiqueta": etiqueta, "desde": desde, "hasta": hasta, "dias": sorted(dias.values(), key=lambda d: d["fecha"], reverse=True)}
 
     def guardar_dia_caja(self, fecha: str, campo: str, valor=None):
         """Ventas por día: anota el efectivo que había en caja o el sobrante de ese día. Vacío = se borra."""
-        if campo not in ("caja", "sobrante"):
+        if campo not in ("caja", "sobrante", "sobrante_cuenta"):
             return {"ok": False, "error": "Campo inválido"}
         try:
             f = dt.date.fromisoformat(str(fecha)[:10])
@@ -2404,7 +2411,7 @@ class Api:
                 return {"ok": False, "error": "Escribe solo el número, por ejemplo 150000"}
             if not (0 <= monto <= 1e9):
                 return {"ok": False, "error": "Revisa el monto"}
-        nombre = {"caja": "Caja", "sobrante": "Sobrante"}[campo]
+        nombre = {"caja": "Caja", "sobrante": "Sobrante en efectivo", "sobrante_cuenta": "Sobrante en cuenta"}[campo]
         with conectar() as con:
             con.execute("INSERT OR IGNORE INTO dia_caja (fecha) VALUES (?)", (f.isoformat(),))
             nuevo = monto if campo == "caja" else (monto or 0.0)
