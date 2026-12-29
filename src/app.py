@@ -4044,14 +4044,13 @@ Volver a [[Inicio]]
             if not ef:
                 metodos.insert(0, ef := {"metodo": "Efectivo", "ventas": 0, "total": 0})
             ef["total"] += round(s_ef); ef["sobrante"] = round(s_ef)
-        if s_cu:
-            metodos.append({"metodo": "Sobrante en cuenta", "ventas": 0, "total": round(s_cu), "sobrante": round(s_cu)})
         efectivo = sum(m["total"] for m in t["por_metodo"] if m["metodo"] == "Efectivo") + s_ef
         vendido = tot["total"] + s_ef + s_cu
+        transferencias = sum(m["total"] for m in t["por_metodo"] if m["metodo"] not in ("Efectivo", METODO_APARTADO)) + s_cu
         ultimas = [v for v in self.ventas_para_movil(25)["ventas"] if v["fecha"][:10] == hoy][:15]
         return {"fecha": hoy, "vendido": round(vendido), "ventas": tot["ventas"], "por_metodo": metodos,
                 "sobrante_efectivo": round(s_ef), "sobrante_cuenta": round(s_cu), "sobrante": round(s_ef + s_cu),
-                "caja": None if caja is None else round(caja),
+                "caja": None if caja is None else round(caja), "transferencias": round(transferencias),
                 "gastos": round(g["total"]), "gastos_lista": [{"concepto": x["concepto"], "monto": round(x["monto"]), "metodo": x["metodo"]} for x in g["gastos"]],
                 "queda": round(vendido - g["total"]), "efectivo_caja": round(efectivo - g["efectivo"]),
                 "ganancia": round(tot["ganancia"]) if rol == "dueno" else None,

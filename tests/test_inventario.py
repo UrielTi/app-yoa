@@ -233,7 +233,7 @@ class TestNuevo(Base):
         ef = next(m for m in h["por_metodo"] if m["metodo"] == "Efectivo")
         self.assertEqual((h["vendido"], h["queda"], h["efectivo_caja"], h["caja"], ef["total"], ef["sobrante"]),
                          (53000, 48000, 18000, 50000, 23000, 3000), "el celular ve lo mismo que Ventas por día")
-        self.assertIn({"metodo": "Sobrante en cuenta", "ventas": 0, "total": 10000, "sobrante": 10000}, h["por_metodo"])
+        self.assertEqual((h["transferencias"], h["sobrante_cuenta"]), (30000, 10000), "el de la cuenta, debajo de Transferencias")
         self.assertTrue(self.api.guardar_dia_caja(hoy, "sobrante_cuenta", "")["ok"])
         self.assertTrue(self.api.guardar_dia_caja(hoy, "sobrante", "")["ok"])
         self.assertTrue(self.api.guardar_dia_caja(hoy, "caja", None)["ok"])

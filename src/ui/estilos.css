@@ -669,6 +669,8 @@ header button { white-space: nowrap; }
 .dia-cols > button.dia-f.activo { background: color-mix(in srgb, var(--acento) 14%, transparent); box-shadow: inset 0 -3px 0 var(--acento); }
 .dia-cols > button.dia-f.activo span, .dia-cols > button.dia-f.activo b { color: var(--acento); }
 .dia-cols small { display: block; font-size: 11px; color: var(--texto-2); font-weight: 500; }
+.dia-cols small.sob { color: var(--ok); }
+.dia-cols .activo small.sob { color: var(--ok); }
 .dia-cols .dia-anotar.sin b { font-size: 14px; color: var(--texto-2); font-weight: 600; text-decoration: underline dotted; }
 .dia-cols .dia-anotar:not(.sin) b { color: var(--ok); }
 .filtro-txt { margin: 0 0 8px; }

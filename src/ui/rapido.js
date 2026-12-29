@@ -572,14 +572,13 @@ async function rRegistro() {
           : (d.productos.length || d.ventas.length) ? '<span class="chip ok dia-ok">Todo pasado al inventario ✓</span>' : ""}</div>
       <div class="dia-cols">
         <div><span>Ventas</span><b>${d.n_ventas}</b></div>
-        ${[["efectivo", "Efectivo", dinero(d.efectivo) + (d.sobrante_efectivo ? `<small>incluye sobrante ${dinero(d.sobrante_efectivo)}</small>` : ""), "Ver solo las ventas en efectivo"],
-           ["transferencias", "Transferencias", dinero(d.transferencias) + (d.sobrante_cuenta ? `<small>incluye sobrante ${dinero(d.sobrante_cuenta)}</small>` : ""), "Ver solo las ventas por transferencia"],
+        ${[["efectivo", "Efectivo", dinero(d.efectivo) + (d.sobrante_efectivo ? `<small class="sob">incluye sobrante +${dinero(d.sobrante_efectivo)}</small>` : ""), "Ver solo las ventas en efectivo"],
+           ["transferencias", "Transferencias", dinero(d.transferencias) + (d.sobrante_cuenta ? `<small class="sob">incluye sobrante en cuenta +${dinero(d.sobrante_cuenta)}</small>` : ""), "Ver solo las ventas por transferencia"],
            ["todas", "Total vendido", dinero(d.total) + (d.sobrante ? `<small>incluye sobrante ${dinero(d.sobrante)}</small>` : ""), "Ver todas las ventas"]]
           .map(([f, t, v, tip]) => `<button class="dia-f ${((R.regFiltro || {})[d.fecha] || "todas") === f ? "activo" : ""}" data-filtro-dia="${d.fecha}" data-filtro="${f}" title="${tip}"><span>${t}</span><b>${v}</b></button>`).join("")}
         <div class="gasto ${d.gastado ? "" : "sin"}"><span>Gastos</span><b>${d.gastado ? "−" + dinero(d.gastado) : dinero(0)}</b></div>
         <button class="dia-anotar ${d.caja == null ? "sin" : ""}" data-caja-dia="${d.fecha}" data-campo="caja" title="Anotar cuánto efectivo había en la caja"><span>Caja</span><b>${d.caja == null ? "Anotar" : dinero(d.caja)}</b></button>
-        <button class="dia-anotar ${d.sobrante ? "" : "sin"}" data-caja-dia="${d.fecha}" data-campo="sobrante" title="Plata de más por ventas que no se anotaron (se suma al total vendido)"><span>Sobrante</span><b>${d.sobrante ? "+" + dinero(d.sobrante) : "Anotar"}</b>${
-          d.sobrante ? `<small>${[d.sobrante_efectivo && `${dinero(d.sobrante_efectivo)} efectivo`, d.sobrante_cuenta && `${dinero(d.sobrante_cuenta)} cuenta`].filter(Boolean).join(" · ")}</small>` : ""}</button>
+        <button class="dia-anotar ${d.sobrante ? "" : "sin"}" data-caja-dia="${d.fecha}" data-campo="sobrante" title="Plata de más por ventas que no se anotaron (se suma al total vendido)"><span>Sobrante</span><b>${d.sobrante ? "+" + dinero(d.sobrante) : "Anotar"}</b>${d.sobrante ? "<small>tocar para cambiar</small>" : ""}</button>
         <div class="tot"><span>Queda del día</span><b>${dinero(d.queda)}</b></div>
       </div>
       ${d.gastos.length ? `<p class="meta dia-abonos">${ico("wallet")} Gastos: ${d.gastos.map((g) => `${esc(g.concepto)} ${dinero(g.monto)} (${esc(g.metodo)})`).join(" · ")}</p>` : ""}
